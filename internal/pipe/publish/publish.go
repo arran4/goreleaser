@@ -18,6 +18,7 @@ import (
 	"github.com/goreleaser/goreleaser/v2/internal/pipe/docker"
 	dockerv2 "github.com/goreleaser/goreleaser/v2/internal/pipe/docker/v2"
 	"github.com/goreleaser/goreleaser/v2/internal/pipe/dockerdigest"
+	"github.com/goreleaser/goreleaser/v2/internal/pipe/gentoo"
 	"github.com/goreleaser/goreleaser/v2/internal/pipe/iru"
 	"github.com/goreleaser/goreleaser/v2/internal/pipe/ko"
 	"github.com/goreleaser/goreleaser/v2/internal/pipe/krew"
@@ -61,6 +62,7 @@ func New() Pipe {
 			release.Pipe{},
 			// brew et al use the release URL, so, they should be last
 			nix.New(),
+			gentoo.Pipe{},
 			winget.Pipe{},
 			brew.Pipe{},
 			cask.Pipe{},

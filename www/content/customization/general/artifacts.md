@@ -62,6 +62,8 @@ The `type` field indicates what kind of artifact it is:
 | `C Shared Library`       | A C shared library                         |
 | `Winget Manifest`        | A Winget manifest file                     |
 | `Nixpkg`                 | A Nix package                              |
+| `Ebuild`                 | A local Gentoo ebuild preview               |
+| `Ebuild File`            | A local Gentoo auxiliary file               |
 | `Wheel`                  | A Python wheel package                     |
 | `Source Dist`            | A Python source distribution               |
 | `Makeself Package`       | A Makeself self-extracting archive         |

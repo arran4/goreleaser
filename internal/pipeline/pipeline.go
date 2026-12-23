@@ -22,6 +22,7 @@ import (
 	"github.com/goreleaser/goreleaser/v2/internal/pipe/effectiveconfig"
 	"github.com/goreleaser/goreleaser/v2/internal/pipe/env"
 	"github.com/goreleaser/goreleaser/v2/internal/pipe/flatpak"
+	"github.com/goreleaser/goreleaser/v2/internal/pipe/gentoo"
 	"github.com/goreleaser/goreleaser/v2/internal/pipe/git"
 	"github.com/goreleaser/goreleaser/v2/internal/pipe/gomod"
 	"github.com/goreleaser/goreleaser/v2/internal/pipe/ko"
@@ -150,6 +151,7 @@ var Pipeline = append(
 	aursources.Pipe{},
 	// create nixpkgs
 	nix.New(),
+	gentoo.Pipe{},
 	// winget installers
 	winget.Pipe{},
 	// homebrew formula

@@ -28,6 +28,7 @@ const (
 	Scoop          Key = "scoop"
 	Homebrew       Key = "homebrew"
 	Nix            Key = "nix"
+	Gentoo         Key = "gentoo"
 	AUR            Key = "aur"
 	AURSource      Key = "aur-source"
 	NFPM           Key = "nfpm"
@@ -125,6 +126,7 @@ var Release = Keys{
 	Scoop,
 	Homebrew,
 	Nix,
+	Gentoo,
 	AUR,
 	AURSource,
 	NFPM,

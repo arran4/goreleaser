@@ -1571,6 +1571,320 @@
 				"additionalProperties": false,
 				"type": "object"
 			},
+			"GentooOverlay": {
+				"properties": {
+					"id": {
+						"type": "string"
+					},
+					"ids": {
+						"items": {
+							"type": "string"
+						},
+						"type": "array"
+					},
+					"name": {
+						"type": "string"
+					},
+					"category": {
+						"type": "string"
+					},
+					"overlay_path": {
+						"type": "string"
+					},
+					"version_representation": {
+						"type": "string"
+					},
+					"license": {
+						"type": "string"
+					},
+					"keywords": {
+						"oneOf": [
+							{
+								"type": "string"
+							},
+							{
+								"items": {
+									"type": "string"
+								},
+								"type": "array"
+							}
+						]
+					},
+					"bin": {
+						"type": "boolean"
+					},
+					"type": {
+						"type": "string"
+					},
+					"homepage": {
+						"type": "string"
+					},
+					"description": {
+						"type": "string"
+					},
+					"maintainers": {
+						"items": {
+							"$ref": "#/$defs/Maintainer"
+						},
+						"type": "array"
+					},
+					"bugs_to": {
+						"type": "string"
+					},
+					"upstream": {
+						"$ref": "#/$defs/Upstream"
+					},
+					"long_description": {
+						"type": "string"
+					},
+					"useflags": {
+						"items": {
+							"$ref": "#/$defs/UseFlag"
+						},
+						"type": "array"
+					},
+					"slot": {
+						"type": "string"
+					},
+					"restrict": {
+						"type": "string"
+					},
+					"build_dependencies": {
+						"type": "string"
+					},
+					"compile_dependencies": {
+						"type": "string"
+					},
+					"runtime_dependencies": {
+						"type": "string"
+					},
+					"files": {
+						"items": {
+							"$ref": "#/$defs/PackageFile"
+						},
+						"type": "array"
+					},
+					"skip_files_validation": {
+						"type": "boolean"
+					},
+					"bindir": {
+						"type": "string"
+					},
+					"extra_install": {
+						"type": "string"
+					},
+					"dobin": {
+						"items": {
+							"oneOf": [
+								{
+									"type": "string"
+								},
+								{
+									"$ref": "#/$defs/InstallItem"
+								}
+							]
+						},
+						"type": "array"
+					},
+					"doconfd": {
+						"items": {
+							"oneOf": [
+								{
+									"type": "string"
+								},
+								{
+									"$ref": "#/$defs/InstallItem"
+								}
+							]
+						},
+						"type": "array"
+					},
+					"dodir": {
+						"items": {
+							"type": "string"
+						},
+						"type": "array"
+					},
+					"dodoc": {
+						"items": {
+							"oneOf": [
+								{
+									"type": "string"
+								},
+								{
+									"$ref": "#/$defs/InstallItem"
+								}
+							]
+						},
+						"type": "array"
+					},
+					"doenvd": {
+						"items": {
+							"oneOf": [
+								{
+									"type": "string"
+								},
+								{
+									"$ref": "#/$defs/InstallItem"
+								}
+							]
+						},
+						"type": "array"
+					},
+					"doexe": {
+						"items": {
+							"oneOf": [
+								{
+									"type": "string"
+								},
+								{
+									"$ref": "#/$defs/InstallItem"
+								}
+							]
+						},
+						"type": "array"
+					},
+					"doheader": {
+						"items": {
+							"oneOf": [
+								{
+									"type": "string"
+								},
+								{
+									"$ref": "#/$defs/InstallItem"
+								}
+							]
+						},
+						"type": "array"
+					},
+					"doinitd": {
+						"items": {
+							"oneOf": [
+								{
+									"type": "string"
+								},
+								{
+									"$ref": "#/$defs/InstallItem"
+								}
+							]
+						},
+						"type": "array"
+					},
+					"doins": {
+						"items": {
+							"oneOf": [
+								{
+									"type": "string"
+								},
+								{
+									"$ref": "#/$defs/InstallItem"
+								}
+							]
+						},
+						"type": "array"
+					},
+					"doman": {
+						"items": {
+							"oneOf": [
+								{
+									"type": "string"
+								},
+								{
+									"$ref": "#/$defs/InstallItem"
+								}
+							]
+						},
+						"type": "array"
+					},
+					"dosbin": {
+						"items": {
+							"oneOf": [
+								{
+									"type": "string"
+								},
+								{
+									"$ref": "#/$defs/InstallItem"
+								}
+							]
+						},
+						"type": "array"
+					},
+					"dosym": {
+						"items": {
+							"oneOf": [
+								{
+									"type": "string"
+								},
+								{
+									"$ref": "#/$defs/InstallItem"
+								}
+							]
+						},
+						"type": "array"
+					},
+					"systemd": {
+						"items": {
+							"oneOf": [
+								{
+									"type": "string"
+								},
+								{
+									"$ref": "#/$defs/InstallItem"
+								}
+							]
+						},
+						"type": "array"
+					},
+					"eclasses": {
+						"items": {
+							"type": "string"
+						},
+						"type": "array"
+					},
+					"keep_versions": {
+						"type": "integer"
+					},
+					"conflict_resolution": {
+						"type": "string"
+					},
+					"version_retention_strategy": {
+						"type": "string"
+					},
+					"manifest_hashes": {
+						"items": {
+							"type": "string"
+						},
+						"type": "array"
+					},
+					"thin_manifests": {
+						"type": "boolean"
+					},
+					"meta_cache": {
+						"type": "boolean"
+					},
+					"repository": {
+						"$ref": "#/$defs/RepoRef"
+					},
+					"commit_author": {
+						"$ref": "#/$defs/CommitAuthor"
+					},
+					"commit_msg_template": {
+						"type": "string"
+					},
+					"skip_upload": {
+						"oneOf": [
+							{
+								"type": "string"
+							},
+							{
+								"type": "boolean"
+							}
+						]
+					}
+				},
+				"additionalProperties": false,
+				"type": "object"
+			},
 			"Git": {
 				"properties": {
 					"tag_sort": {
@@ -1642,6 +1956,18 @@
 						"type": "string"
 					},
 					"private_key": {
+						"type": "string"
+					}
+				},
+				"additionalProperties": false,
+				"type": "object"
+			},
+			"GitRepository": {
+				"properties": {
+					"url": {
+						"type": "string"
+					},
+					"ssh_command": {
 						"type": "string"
 					}
 				},
@@ -2175,6 +2501,33 @@
 				"additionalProperties": false,
 				"type": "object"
 			},
+			"InstallItem": {
+				"properties": {
+					"src_id": {
+						"type": "string"
+					},
+					"src": {
+						"type": "string"
+					},
+					"dst": {
+						"type": "string"
+					},
+					"use": {
+						"items": {
+							"type": "string"
+						},
+						"type": "array"
+					},
+					"archs": {
+						"items": {
+							"type": "string"
+						},
+						"type": "array"
+					}
+				},
+				"additionalProperties": false,
+				"type": "object"
+			},
 			"Iru": {
 				"properties": {
 					"url": {
@@ -2253,6 +2606,12 @@
 				},
 				"additionalProperties": false,
 				"type": "object"
+			},
+			"Keywords": {
+				"items": {
+					"type": "string"
+				},
+				"type": "array"
 			},
 			"Ko": {
 				"properties": {
@@ -2732,6 +3091,21 @@
 					"sign",
 					"notarize"
 				]
+			},
+			"Maintainer": {
+				"properties": {
+					"name": {
+						"type": "string"
+					},
+					"email": {
+						"type": "string"
+					},
+					"type": {
+						"type": "string"
+					}
+				},
+				"additionalProperties": false,
+				"type": "object"
 			},
 			"Makeself": {
 				"properties": {
@@ -3844,6 +4218,18 @@
 				"additionalProperties": false,
 				"type": "object"
 			},
+			"PackageFile": {
+				"properties": {
+					"glob": {
+						"type": "string"
+					},
+					"name_template": {
+						"type": "string"
+					}
+				},
+				"additionalProperties": false,
+				"type": "object"
+			},
 			"Project": {
 				"properties": {
 					"version": {
@@ -3913,6 +4299,12 @@
 					"kos": {
 						"items": {
 							"$ref": "#/$defs/Ko"
+						},
+						"type": "array"
+					},
+					"gentoo_overlays": {
+						"items": {
+							"$ref": "#/$defs/GentooOverlay"
 						},
 						"type": "array"
 					},
@@ -4378,6 +4770,18 @@
 				"additionalProperties": false,
 				"type": "object"
 			},
+			"RemoteID": {
+				"properties": {
+					"type": {
+						"type": "string"
+					},
+					"id": {
+						"type": "string"
+					}
+				},
+				"additionalProperties": false,
+				"type": "object"
+			},
 			"Repo": {
 				"properties": {
 					"owner": {
@@ -4409,6 +4813,27 @@
 					},
 					"git": {
 						"$ref": "#/$defs/GitRepoRef"
+					},
+					"pull_request": {
+						"$ref": "#/$defs/PullRequest"
+					}
+				},
+				"additionalProperties": false,
+				"type": "object"
+			},
+			"Repository": {
+				"properties": {
+					"owner": {
+						"type": "string"
+					},
+					"name": {
+						"type": "string"
+					},
+					"branch": {
+						"type": "string"
+					},
+					"git": {
+						"$ref": "#/$defs/GitRepository"
 					},
 					"pull_request": {
 						"$ref": "#/$defs/PullRequest"
@@ -5426,6 +5851,39 @@
 				},
 				"additionalProperties": false,
 				"type": "object"
+			},
+			"Upstream": {
+				"properties": {
+					"bugs_to": {
+						"type": "string"
+					},
+					"doc": {
+						"type": "string"
+					},
+					"remote_ids": {
+						"items": {
+							"$ref": "#/$defs/RemoteID"
+						},
+						"type": "array"
+					}
+				},
+				"additionalProperties": false,
+				"type": "object"
+			},
+			"UseFlag": {
+				"properties": {
+					"flag": {
+						"type": "string"
+					},
+					"description": {
+						"type": "string"
+					}
+				},
+				"additionalProperties": false,
+				"type": "object",
+				"required": [
+					"flag"
+				]
 			},
 			"Webhook": {
 				"properties": {
