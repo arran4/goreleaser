@@ -1,6 +1,7 @@
 package blob
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -8,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	stdctx "context"
 
@@ -26,16 +28,19 @@ import (
 )
 
 const (
-	minioUser     = "minio"
-	minioPwd      = "miniostorage"
-	containerName = "goreleaserTestMinio"
+	s3TestUser     = "goreleaser-test"
+	s3TestPassword = "goreleaser-test-storage"
+	containerName  = "goreleaserTestS3"
+	// RustFS 1.1.0 multi-platform image, immutable published registry digest.
+	s3ImageRepository = "rustfs/rustfs@sha256"
+	s3ImageDigest     = "2b7ab5b97481d4670de29826b09999ec809ad94e1825cec39642023477742620"
 )
 
 var listen string
 
 func TestMain(m *testing.M) {
 	if !testlib.InPath("docker") || testlib.IsWindows() || !testlib.IsDockerRunning(stdctx.Background()) {
-		// there's no minio windows image
+		// the S3 integration fixture uses a Linux container
 		m.Run()
 		return
 	}
@@ -50,38 +55,59 @@ func TestMain(m *testing.M) {
 	pool := testlib.MustDockerPool(log.Default())
 	testlib.MustKillContainer(log.Default(), containerName)
 
+	// Dockertest constructs Repository + ":" + Tag when starting a
+	// container. Pull the complete digest reference with its Docker client
+	// first so it cannot fall back to a mutable image tag.
+	image := s3ImageRepository + ":" + s3ImageDigest
+	if _, err := pool.Client.InspectImage(image); err != nil {
+		requireNoErr(pool.Client.PullImage(docker.PullImageOptions{Repository: image}, docker.AuthConfiguration{}))
+		_, err = pool.Client.InspectImage(image)
+		requireNoErr(err)
+	}
+
 	resource, err := pool.RunWithOptions(&dockertest.RunOptions{
 		Name:       containerName,
-		Repository: "minio/minio",
-		Tag:        "latest",
+		Repository: s3ImageRepository,
+		Tag:        s3ImageDigest,
 		Env: []string{
-			"MINIO_ROOT_USER=" + minioUser,
-			"MINIO_ROOT_PASSWORD=" + minioPwd,
+			"RUSTFS_ACCESS_KEY=" + s3TestUser,
+			"RUSTFS_SECRET_KEY=" + s3TestPassword,
+			"RUSTFS_CONSOLE_ENABLE=false",
 		},
-		ExposedPorts: []string{"9000/tcp", "9001/tcp"},
-		Cmd:          []string{"server", "/data", "--console-address", ":9001"},
+		ExposedPorts: []string{"9000/tcp"},
+		PortBindings: map[docker.Port][]docker.PortBinding{
+			"9000/tcp": {{HostIP: "127.0.0.1"}},
+		},
+		Cmd: []string{"/data"},
 	}, func(hc *docker.HostConfig) {
 		hc.AutoRemove = true
+		hc.PublishAllPorts = false
 	})
 	requireNoErr(err)
-	requireNoErr(pool.Retry(func() error {
-		resp, err := http.Get(fmt.Sprintf("http://localhost:%s/minio/health/ready", resource.GetPort("9000/tcp")))
+	probe := &http.Client{Timeout: 3 * time.Second}
+	if err := pool.Retry(func() error {
+		resp, err := probe.Get(fmt.Sprintf("http://127.0.0.1:%s/health/ready", resource.GetPort("9000/tcp")))
 		if err != nil {
 			return err
 		}
-		resp.Body.Close()
+		defer resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			return fmt.Errorf("s3 readiness returned HTTP %d", resp.StatusCode)
+		}
 		return nil
-	}))
-	listen = "localhost:" + resource.GetPort("9000/tcp")
+	}); err != nil {
+		requireNoErr(errors.Join(err, pool.Purge(resource)))
+	}
+	listen = "127.0.0.1:" + resource.GetPort("9000/tcp")
 
 	m.Run()
 
 	requireNoErr(pool.Purge(resource))
 }
 
-func TestMinioUpload(t *testing.T) {
+func TestS3Upload(t *testing.T) {
 	testlib.CheckDocker(t)
-	testlib.SkipIfWindows(t, "minio image not available for windows")
+	testlib.SkipIfWindows(t, "S3 fixture uses a Linux container")
 	name := "basic"
 	directory := t.TempDir()
 	srcpath := filepath.Join(directory, "source.tar.gz")
@@ -187,9 +213,9 @@ func TestMinioUpload(t *testing.T) {
 	})
 }
 
-func TestMinioUploadCustomBucketID(t *testing.T) {
+func TestS3UploadCustomBucketID(t *testing.T) {
 	testlib.CheckDocker(t)
-	testlib.SkipIfWindows(t, "minio image not available for windows")
+	testlib.SkipIfWindows(t, "S3 fixture uses a Linux container")
 	name := "fromenv"
 	directory := t.TempDir()
 	tgzpath := filepath.Join(directory, "bin.tar.gz")
@@ -226,9 +252,9 @@ func TestMinioUploadCustomBucketID(t *testing.T) {
 	require.NoError(t, Pipe{}.Publish(ctx))
 }
 
-func TestMinioUploadExtraFilesOnly(t *testing.T) {
+func TestS3UploadExtraFilesOnly(t *testing.T) {
 	testlib.CheckDocker(t)
-	testlib.SkipIfWindows(t, "minio image not available for windows")
+	testlib.SkipIfWindows(t, "S3 fixture uses a Linux container")
 	name := "only-extra-files"
 	directory := t.TempDir()
 	tgzpath := filepath.Join(directory, "bin.tar.gz")
@@ -274,9 +300,9 @@ func TestMinioUploadExtraFilesOnly(t *testing.T) {
 	})
 }
 
-func TestMinioUploadRootDirectory(t *testing.T) {
+func TestS3UploadRootDirectory(t *testing.T) {
 	testlib.CheckDocker(t)
-	testlib.SkipIfWindows(t, "minio image not available for windows")
+	testlib.SkipIfWindows(t, "S3 fixture uses a Linux container")
 	name := "rootdir"
 	directory := t.TempDir()
 	tgzpath := filepath.Join(directory, "bin.tar.gz")
@@ -312,9 +338,9 @@ func TestMinioUploadRootDirectory(t *testing.T) {
 	require.NoError(t, Pipe{}.Publish(ctx))
 }
 
-func TestMinioUploadInvalidCustomBucketID(t *testing.T) {
+func TestS3UploadInvalidCustomBucketID(t *testing.T) {
 	testlib.CheckDocker(t)
-	testlib.SkipIfWindows(t, "minio image not available for windows")
+	testlib.SkipIfWindows(t, "S3 fixture uses a Linux container")
 	directory := t.TempDir()
 	tgzpath := filepath.Join(directory, "bin.tar.gz")
 	debpath := filepath.Join(directory, "bin.deb")
@@ -347,9 +373,9 @@ func TestMinioUploadInvalidCustomBucketID(t *testing.T) {
 	require.Error(t, Pipe{}.Publish(ctx))
 }
 
-func TestMinioUploadSkip(t *testing.T) {
+func TestS3UploadSkip(t *testing.T) {
 	testlib.CheckDocker(t)
-	testlib.SkipIfWindows(t, "minio image not available for windows")
+	testlib.SkipIfWindows(t, "S3 fixture uses a Linux container")
 	name := "skip"
 	directory := t.TempDir()
 	debpath := filepath.Join(directory, "bin.deb")
@@ -439,8 +465,8 @@ func TestMinioUploadSkip(t *testing.T) {
 }
 
 func prepareEnv() {
-	os.Setenv("AWS_ACCESS_KEY_ID", minioUser)
-	os.Setenv("AWS_SECRET_ACCESS_KEY", minioPwd)
+	os.Setenv("AWS_ACCESS_KEY_ID", s3TestUser)
+	os.Setenv("AWS_SECRET_ACCESS_KEY", s3TestPassword)
 	os.Setenv("AWS_REGION", "us-east-1")
 }
 
@@ -451,7 +477,7 @@ func setupBucket(tb testing.TB, name string) {
 		Region:       "us-east-1",
 		BaseEndpoint: aws.String("http://" + listen),
 		UsePathStyle: true,
-		Credentials:  credentials.NewStaticCredentialsProvider(minioUser, minioPwd, ""),
+		Credentials:  credentials.NewStaticCredentialsProvider(s3TestUser, s3TestPassword, ""),
 	})
 	_, err := client.CreateBucket(tb.Context(), &s3.CreateBucketInput{Bucket: aws.String(name)})
 	require.NoError(tb, err)
