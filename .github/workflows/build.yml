@@ -25,6 +25,49 @@ jobs:
       - run: task licenses:check
   semgrep:
     uses: caarlos0/meta/.github/workflows/semgrep.yml@c7f17af352dac91fa6c785d06ebac8547f1abdd3 # v0.1.0
+  gentoo-native:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Install actual GoReleaser Gentoo archive on pinned stage3
+        shell: bash
+        run: |
+          set -euo pipefail
+          root=$(mktemp -d)
+          container="goreleaser-native-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          trap 'docker rm -v "$container" >/dev/null 2>&1 || true; sudo rm -rf -- "$root"' EXIT
+          mkdir -p "$root/overlay"/{metadata,profiles} "$root/distfiles" "$root/archive"
+          chmod 755 "$root"
+          printf '%s\n' publisher-smoke > "$root/overlay/profiles/repo_name"
+          printf '%s\n' 8 > "$root/overlay/profiles/eapi"
+          printf '%s\n' app-misc > "$root/overlay/profiles/categories"
+          printf '%s\n' 'masters = gentoo' 'thin-manifests = true' 'manifest-hashes = BLAKE2B SHA512' 'manifest-required-hashes = BLAKE2B SHA512' > "$root/overlay/metadata/layout.conf"
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -o "$root/archive/publisher-smoke" ./internal/pipe/gentoo/testdata/smoke
+          printf '%s\n' 'documentation' > "$root/archive/README"
+          printf '%s\n' '.TH PUBLISHER-SMOKE 1' '.SH NAME' 'publisher-smoke' > "$root/archive/publisher-smoke.1"
+          tar -C "$root/archive" -czf "$root/distfiles/publisher-smoke_1.0.0_linux_amd64.tar.gz" publisher-smoke README publisher-smoke.1
+          GORELEASER_GENTOO_NATIVE_ROOT="$root" go test -count=1 -run '^TestNativeGentooFixture$' ./internal/pipe/gentoo
+          stage3=gentoo/stage3@sha256:b49a69efcf22e141a2cc5e6a08fe75d651463d8ecec0ec055c2da4b97056ec89
+          portage=gentoo/portage@sha256:ba123797c5c0f8b5c3de0af4cddbaf5878e9d277161dbdb45e740c7d449f7058
+          docker create --name "$container" -v /var/db/repos/gentoo "$portage" /bin/true >/dev/null
+          docker run --rm --volumes-from "$container:ro" \
+            --mount "type=bind,src=$root/overlay,dst=/var/db/repos/smoke" \
+            --mount "type=bind,src=$root/distfiles,dst=/var/cache/distfiles" \
+            "$stage3" /bin/bash -euc '
+              mkdir -p /etc/portage/repos.conf /etc/portage/package.accept_keywords
+              printf "%s\n" "[gentoo]" "location = /var/db/repos/gentoo" "auto-sync = no" > /etc/portage/repos.conf/gentoo.conf
+              printf "%s\n" "[publisher-smoke]" "location = /var/db/repos/smoke" "masters = gentoo" "auto-sync = no" > /etc/portage/repos.conf/smoke.conf
+              printf "%s\n" "app-misc/publisher-smoke-bin ~amd64" > /etc/portage/package.accept_keywords/smoke
+              chown -R portage:portage /var/cache/distfiles
+              USE=man emerge --color=n --ask=n --oneshot "=app-misc/publisher-smoke-bin-1.0.0::publisher-smoke"
+              /usr/bin/publisher-smoke | grep -Fx "GoReleaser Gentoo binary smoke"
+              compgen -G "/usr/share/doc/publisher-smoke-bin-1.0.0/README*"
+              compgen -G "/usr/share/man/man1/publisher-smoke.1*"
+            '
   test:
     strategy:
       fail-fast: true

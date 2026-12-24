@@ -1243,8 +1243,10 @@ func TestArtifactTypeIsUploadable(t *testing.T) {
 		UniversalBinary,
 		DockerImage,
 		Snapcraft,
+		GentooEbuild,
+		GentooFile,
 	}
-	for i := range lastMarker - 1 {
+	for i := range lastMarker {
 		up := i.isUploadable()
 		t.Run(fmt.Sprintf("%s-%v", i.String(), up), func(t *testing.T) {
 			if slices.Contains(nonUploadable, i) {
