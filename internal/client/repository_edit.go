@@ -59,7 +59,9 @@ func editRepository(ctx *context.Context, base, target checkoutRemote, author co
 	run := func(args ...string) (string, error) {
 		return git.Clean(git.RunWithEnv(ctx, env, append([]string{"-C", dir}, args...)...))
 	}
-	if _, err = run("clone", "--quiet", "--no-tags", base.URL, "."); err != nil {
+	// Package planning compares exact file bytes. Do not apply a host
+	// default such as Windows core.autocrlf to the disposable checkout.
+	if _, err = run("clone", "--quiet", "--no-tags", "--config", "core.autocrlf=false", "--config", "core.eol=lf", base.URL, "."); err != nil {
 		return false, false, fmt.Errorf("clone overlay base: %w", err)
 	}
 	if base.Branch == "" {

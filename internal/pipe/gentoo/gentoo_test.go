@@ -46,6 +46,12 @@ func TestGentooPreview(t *testing.T) {
 
 func TestGentooPublishLocal(t *testing.T) {
 	root := t.TempDir()
+	// Reproduce a Windows-style user Git configuration on every OS.
+	t.Setenv("HOME", root)
+	t.Setenv("USERPROFILE", root)
+	if err := os.WriteFile(filepath.Join(root, ".gitconfig"), []byte("[core]\n\tautocrlf = true\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	seed := filepath.Join(root, "seed")
 	remote := filepath.Join(root, "overlay.git")
 	key := filepath.Join(root, "fixture-key-path")
@@ -111,6 +117,6 @@ func TestGentooPublishLocal(t *testing.T) {
 		t.Fatal(err)
 	}
 	if got := run(remote, "rev-parse", "main"); got != head {
-		t.Fatal("repeat publication created an unnecessary commit")
+		t.Fatalf("repeat publication created an unnecessary commit:\n%s", run(remote, "diff", head, got))
 	}
 }
