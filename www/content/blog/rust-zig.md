@@ -1,5 +1,6 @@
 ---
 title: Using GoReleaser and GitHub Actions to release Rust and Zig projects
+description: "Guide to cross-compiling and releasing Rust and Zig projects with GoReleaser v2.5 and GitHub Actions."
 date: 2025-01-02
 slug: rust-zig
 tags:
@@ -454,7 +455,7 @@ For reference, these are the tools and versions used:
 [unibins-docs]: /customization/builds/universalbinaries/
 [nFPM]: https://nfpm.goreleaser.com
 [nfpm-docs]: /customization/package/nfpm/
-[cosign]: https://github.com/sigstore/cosign.md
+[cosign]: https://github.com/sigstore/cosign
 [sign-docs]: /customization/sign/sign/
 [sbom-docs]: /customization/sbom/
 [brew-docs]: /customization/publish/homebrew_casks/

@@ -1,7 +1,9 @@
 package config
 
 import (
+	"errors"
 	"fmt"
+	"maps"
 
 	"github.com/invopop/jsonschema"
 
@@ -28,7 +30,7 @@ type GentooPublication struct {
 // credentials or signing material into the shared package policy.
 func (g *GentooOverlay) UnmarshalYAML(node *goyaml.Node) error {
 	if node.Kind != goyaml.MappingNode {
-		return fmt.Errorf("gentoo_overlays item must be a mapping")
+		return errors.New("gentoo_overlays item must be a mapping")
 	}
 	pkgNode, pubNode := goyaml.Node{Kind: goyaml.MappingNode, Tag: "!!map"}, goyaml.Node{Kind: goyaml.MappingNode, Tag: "!!map"}
 	seen := map[string]bool{}
@@ -47,11 +49,11 @@ func (g *GentooOverlay) UnmarshalYAML(node *goyaml.Node) error {
 	}
 	pubBytes, err := yaml.Marshal(&pubNode)
 	if err != nil {
-		return fmt.Errorf("invalid Gentoo publication mapping")
+		return errors.New("invalid Gentoo publication mapping")
 	}
 	var pub GentooPublication
 	if err := yaml.UnmarshalStrict(pubBytes, &pub); err != nil {
-		return fmt.Errorf("invalid Gentoo publication field or value")
+		return errors.New("invalid Gentoo publication field or value")
 	}
 	root := goyaml.Node{Kind: goyaml.MappingNode, Tag: "!!map", Content: []*goyaml.Node{
 		{Kind: goyaml.ScalarNode, Tag: "!!str", Value: "gentoo_overlays"},
@@ -91,9 +93,7 @@ func (g GentooOverlay) MarshalYAML() (any, error) {
 	if err = yaml.Unmarshal(pub, &fields); err != nil {
 		return nil, err
 	}
-	for k, v := range fields {
-		result[k] = v
-	}
+	maps.Copy(result, fields)
 	return result, nil
 }
 

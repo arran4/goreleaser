@@ -1,5 +1,6 @@
 ---
 title: "Contributing"
+description: "Prerequisites, development setup, and guidelines for contributing to GoReleaser."
 weight: 80
 ---
 
@@ -46,6 +47,13 @@ You should then be able to build the binary:
 go build -o goreleaser .
 ./goreleaser --version
 ```
+
+## Coding standards
+
+Go contributions must follow [Effective Go](https://go.dev/doc/effective_go)
+and the formatting and lint rules in
+[`.golangci.yaml`](https://github.com/goreleaser/goreleaser/blob/main/.golangci.yaml).
+Changes that add major functionality must add automated tests to the test suite.
 
 ## Testing your changes
 

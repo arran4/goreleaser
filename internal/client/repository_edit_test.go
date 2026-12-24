@@ -28,7 +28,7 @@ func TestEditRepositoryLocal(t *testing.T) {
 	run(root, "clone", remote, seed)
 	run(seed, "config", "user.name", "Fixture")
 	run(seed, "config", "user.email", "fixture@example.invalid")
-	if err := os.WriteFile(filepath.Join(seed, "old"), []byte("old"), 0644); err != nil {
+	if err := os.WriteFile(filepath.Join(seed, "old"), []byte("old"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	run(seed, "add", "--all")
@@ -37,11 +37,11 @@ func TestEditRepositoryLocal(t *testing.T) {
 	base := checkoutRemote{URL: remote, Branch: "main"}
 	target := checkoutRemote{URL: remote, Branch: "release-1"}
 	author := config.CommitAuthor{Name: "Fixture", Email: "fixture@example.invalid"}
-	create := func(dir, revision string) ([]string, error) {
+	create := func(dir, _ string) ([]string, error) {
 		if err := os.Remove(filepath.Join(dir, "old")); err != nil {
 			return nil, err
 		}
-		if err := os.WriteFile(filepath.Join(dir, "new"), []byte("new"), 0644); err != nil {
+		if err := os.WriteFile(filepath.Join(dir, "new"), []byte("new"), 0o644); err != nil {
 			return nil, err
 		}
 		return []string{"new", "old"}, nil
@@ -56,7 +56,7 @@ func TestEditRepositoryLocal(t *testing.T) {
 	if tree := run(remote, "ls-tree", "--name-only", "main"); tree != "old" {
 		t.Fatalf("base changed: %s", tree)
 	}
-	changed, _, err = editRepository(ctx, base, target, author, "same", nil, func(dir, revision string) ([]string, error) {
+	changed, _, err = editRepository(ctx, base, target, author, "same", nil, func(dir, _ string) ([]string, error) {
 		if result, err := os.ReadFile(filepath.Join(dir, "new")); err != nil || string(result) != "new" {
 			t.Fatal("wrong existing target checkout")
 		}
@@ -66,14 +66,14 @@ func TestEditRepositoryLocal(t *testing.T) {
 		t.Fatalf("no-op unexpectedly changed destination: %v", err)
 	}
 	before := run(remote, "rev-parse", "release-1")
-	_, _, err = editRepository(ctx, base, target, author, "stale", nil, func(dir, revision string) ([]string, error) {
-		if err := os.WriteFile(filepath.Join(seed, "other"), []byte("upstream"), 0644); err != nil {
+	_, _, err = editRepository(ctx, base, target, author, "stale", nil, func(dir, _ string) ([]string, error) {
+		if err := os.WriteFile(filepath.Join(seed, "other"), []byte("upstream"), 0o644); err != nil {
 			return nil, err
 		}
 		run(seed, "add", "other")
 		run(seed, "commit", "-m", "base moved")
 		run(seed, "push", "origin", "main")
-		if err := os.WriteFile(filepath.Join(dir, "new"), []byte("changed"), 0644); err != nil {
+		if err := os.WriteFile(filepath.Join(dir, "new"), []byte("changed"), 0o644); err != nil {
 			return nil, err
 		}
 		return []string{"new"}, nil
@@ -84,7 +84,7 @@ func TestEditRepositoryLocal(t *testing.T) {
 	if after := run(remote, "rev-parse", "release-1"); after != before {
 		t.Fatal("stale operation changed target")
 	}
-	_, _, err = editRepository(ctx, base, target, author, "divergent", nil, func(dir, revision string) ([]string, error) {
+	_, _, err = editRepository(ctx, base, target, author, "divergent", nil, func(_, _ string) ([]string, error) {
 		t.Fatal("divergent branch must not be edited")
 		return nil, nil
 	}, nil)
@@ -108,7 +108,7 @@ func TestEditRepositoryTargetRaceAndFork(t *testing.T) {
 	run(root, "init", "--initial-branch=main", seed)
 	run(seed, "config", "user.name", "Fixture")
 	run(seed, "config", "user.email", "fixture@example.invalid")
-	if err := os.WriteFile(filepath.Join(seed, "base"), []byte("initial"), 0644); err != nil {
+	if err := os.WriteFile(filepath.Join(seed, "base"), []byte("initial"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	run(seed, "add", "base")
@@ -120,8 +120,8 @@ func TestEditRepositoryTargetRaceAndFork(t *testing.T) {
 	base := checkoutRemote{URL: baseURL, Branch: "main", DefaultBranch: "main"}
 	target := checkoutRemote{URL: forkURL, Branch: "review", DefaultBranch: "main"}
 	author := config.CommitAuthor{Name: "Fixture", Email: "fixture@example.invalid"}
-	changed, present, err := editRepository(ctx, base, target, author, "review", nil, func(dir, revision string) ([]string, error) {
-		if err := os.WriteFile(filepath.Join(dir, "pkg"), []byte("package"), 0644); err != nil {
+	changed, present, err := editRepository(ctx, base, target, author, "review", nil, func(dir, _ string) ([]string, error) {
+		if err := os.WriteFile(filepath.Join(dir, "pkg"), []byte("package"), 0o644); err != nil {
 			return nil, err
 		}
 		return []string{"pkg"}, nil
@@ -140,14 +140,14 @@ func TestEditRepositoryTargetRaceAndFork(t *testing.T) {
 	run(root, "clone", "--branch", "review", forkURL, concurrent)
 	run(concurrent, "config", "user.name", "Fixture")
 	run(concurrent, "config", "user.email", "fixture@example.invalid")
-	_, _, err = editRepository(ctx, base, target, author, "stale", nil, func(dir, revision string) ([]string, error) {
-		if err := os.WriteFile(filepath.Join(concurrent, "human"), []byte("concurrent"), 0644); err != nil {
+	_, _, err = editRepository(ctx, base, target, author, "stale", nil, func(dir, _ string) ([]string, error) {
+		if err := os.WriteFile(filepath.Join(concurrent, "human"), []byte("concurrent"), 0o644); err != nil {
 			return nil, err
 		}
 		run(concurrent, "add", "human")
 		run(concurrent, "commit", "-m", "human change")
 		run(concurrent, "push", "origin", "review")
-		if err := os.WriteFile(filepath.Join(dir, "pkg"), []byte("replacement"), 0644); err != nil {
+		if err := os.WriteFile(filepath.Join(dir, "pkg"), []byte("replacement"), 0o644); err != nil {
 			return nil, err
 		}
 		return []string{"pkg"}, nil
@@ -164,8 +164,8 @@ func TestEditRepositoryTargetRaceAndFork(t *testing.T) {
 	// The direct Git publisher can also create a new named branch from the
 	// remote's default branch when no existing target is configured.
 	direct := checkoutRemote{URL: forkURL, Branch: "new-direct", DefaultBranch: "main"}
-	changed, _, err = editRepository(ctx, direct, direct, author, "direct", nil, func(dir, revision string) ([]string, error) {
-		if err := os.WriteFile(filepath.Join(dir, "direct"), []byte("direct"), 0644); err != nil {
+	changed, _, err = editRepository(ctx, direct, direct, author, "direct", nil, func(dir, _ string) ([]string, error) {
+		if err := os.WriteFile(filepath.Join(dir, "direct"), []byte("direct"), 0o644); err != nil {
 			return nil, err
 		}
 		return []string{"direct"}, nil

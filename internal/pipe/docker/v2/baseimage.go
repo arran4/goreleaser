@@ -1,7 +1,6 @@
 package docker
 
 import (
-	stdctx "context"
 	"errors"
 	"fmt"
 	"maps"
@@ -11,6 +10,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/goreleaser/goreleaser/v2/internal/redact"
 	"github.com/goreleaser/goreleaser/v2/internal/tmpl"
 	"github.com/goreleaser/goreleaser/v2/pkg/context"
 )
@@ -62,13 +62,29 @@ func getBaseImage(ctx *context.Context, dockerfile string, buildArgs map[string]
 // Other build arguments can depend on the resolved base image and are rendered later.
 func baseImageBuildArgs(ctx *context.Context, content string, args map[string]string) (map[string]string, error) {
 	used := map[string]bool{}
+	markUsed := func(s string) {
+		os.Expand(s, func(name string) string {
+			key, _, _ := strings.Cut(name, ":-")
+			used[key] = true
+			return ""
+		})
+	}
+	seenFrom := false
+	var globalArgs [][2]string
 	for line := range strings.SplitSeq(continuationRe.ReplaceAllString(content, " "), "\n") {
-		if m := fromRe.FindStringSubmatch(strings.TrimSpace(line)); m != nil {
-			os.Expand(m[1], func(name string) string {
-				key, _, _ := strings.Cut(name, ":-")
-				used[key] = true
-				return ""
-			})
+		line = strings.TrimSpace(line)
+		if m := argRe.FindStringSubmatch(line); m != nil && !seenFrom {
+			globalArgs = append(globalArgs, [2]string{m[1], m[2]})
+			continue
+		}
+		if m := fromRe.FindStringSubmatch(line); m != nil {
+			seenFrom = true
+			markUsed(m[1])
+		}
+	}
+	for _, arg := range slices.Backward(globalArgs) {
+		if used[arg[0]] {
+			markUsed(arg[1])
 		}
 	}
 	if len(used) == 0 {
@@ -122,7 +138,8 @@ func parseBaseImage(content string, overrides map[string]string) string {
 
 		if m := argRe.FindStringSubmatch(line); m != nil && base == "" {
 			// Only global ARGs (before any FROM) are usable in FROM lines.
-			args[m[1]] = strings.Trim(m[2], `"'`)
+			// ARG defaults can reference previously declared ARGs.
+			args[m[1]] = substituteArgs(strings.Trim(m[2], `"'`), args)
 			if override := overrides[m[1]]; override != "" {
 				args[m[1]] = override
 			}
@@ -159,20 +176,29 @@ func substituteArgs(s string, args map[string]string) string {
 
 // resolveBaseImageDigest queries `docker buildx imagetools inspect` for
 // the manifest digest of the given image reference.
-func resolveBaseImageDigest(ctx stdctx.Context, ref string) (string, error) {
+func resolveBaseImageDigest(ctx *context.Context, ref string) (string, error) {
 	cmd := exec.CommandContext(
 		ctx,
 		"docker", "buildx", "imagetools",
 		"inspect", ref,
 		"--format", "{{.Manifest.Digest}}",
 	)
+	redactEnv := slices.Concat(ctx.Env.Strings(), cmd.Environ())
 	out, err := cmd.Output()
 	if err != nil {
-		return "", fmt.Errorf("docker buildx imagetools inspect %s: %w", ref, err)
+		return "", fmt.Errorf(
+			"docker buildx imagetools inspect %s: %w",
+			redact.String(ref, redactEnv),
+			redact.Error(err, redactEnv),
+		)
 	}
 	digest := strings.TrimSpace(string(out))
 	if !strings.HasPrefix(digest, "sha256:") {
-		return "", fmt.Errorf("unexpected digest output for %s: %q", ref, digest)
+		return "", fmt.Errorf(
+			"unexpected digest output for %s: %q",
+			redact.String(ref, redactEnv),
+			redact.String(digest, redactEnv),
+		)
 	}
 	return digest, nil
 }

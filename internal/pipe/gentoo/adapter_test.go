@@ -4,7 +4,6 @@ import (
 	"archive/tar"
 	"bytes"
 	"compress/gzip"
-	stdctx "context"
 	"encoding/binary"
 	"os"
 	"path/filepath"
@@ -39,9 +38,9 @@ func testArchive(t *testing.T, includeDoc bool, machine uint16) *artifact.Artifa
 			t.Fatal(err)
 		}
 	}
-	write("release/header", 0755, elf)
+	write("release/header", 0o755, elf)
 	if includeDoc {
-		write("release/README.md", 0644, []byte("documentation"))
+		write("release/README.md", 0o644, []byte("documentation"))
 	}
 	if err := tw.Close(); err != nil {
 		t.Fatal(err)
@@ -51,11 +50,13 @@ func testArchive(t *testing.T, includeDoc bool, machine uint16) *artifact.Artifa
 	}
 	name := "header_1.2.3_linux_amd64.tar.gz"
 	path := filepath.Join(t.TempDir(), name)
-	if err := os.WriteFile(path, b.Bytes(), 0600); err != nil {
+	if err := os.WriteFile(path, b.Bytes(), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	return &artifact.Artifact{Name: name, Path: path, Goos: "linux", Goarch: "amd64", Type: artifact.UploadableArchive,
-		Extra: artifact.Extras{artifact.ExtraID: "default", artifact.ExtraFormat: "tar.gz", artifact.ExtraWrappedIn: "release", artifact.ExtraBinaries: []string{"header"}, artifact.ExtraFiles: []string{"README.md"}}}
+	return &artifact.Artifact{
+		Name: name, Path: path, Goos: "linux", Goarch: "amd64", Type: artifact.UploadableArchive,
+		Extra: artifact.Extras{artifact.ExtraID: "default", artifact.ExtraFormat: "tar.gz", artifact.ExtraWrappedIn: "release", artifact.ExtraBinaries: []string{"header"}, artifact.ExtraFiles: []string{"README.md"}},
+	}
 }
 
 func TestSharedCandidate(t *testing.T) {
@@ -87,7 +88,7 @@ func TestSharedCandidate(t *testing.T) {
 		{"missing doc", false, 62, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			ctx := context.Wrap(stdctx.Background(), config.Project{ProjectName: "header"})
+			ctx := context.Wrap(t.Context(), config.Project{ProjectName: "header"})
 			ctx.Version = "1.2.3"
 			ctx.Git.CurrentTag = "v1.2.3"
 			ctx.Artifacts.Add(testArchive(t, tc.doc, tc.machine))
@@ -105,10 +106,10 @@ func TestSharedCandidate(t *testing.T) {
 				t.Fatalf("unexpected candidate: %+v", result)
 			}
 			checkout := localoverlay.Checkout{Directory: t.TempDir(), Base: "base"}
-			if err := os.MkdirAll(filepath.Join(checkout.Directory, "metadata"), 0755); err != nil {
+			if err := os.MkdirAll(filepath.Join(checkout.Directory, "metadata"), 0o755); err != nil {
 				t.Fatal(err)
 			}
-			if err := os.WriteFile(filepath.Join(checkout.Directory, "metadata/layout.conf"), []byte("thin-manifests = true\nmanifest-hashes = BLAKE2B SHA512\n"), 0644); err != nil {
+			if err := os.WriteFile(filepath.Join(checkout.Directory, "metadata/layout.conf"), []byte("thin-manifests = true\nmanifest-hashes = BLAKE2B SHA512\n"), 0o644); err != nil {
 				t.Fatal(err)
 			}
 			snapshot, err := checkout.Read(policies[0])
@@ -145,8 +146,8 @@ func TestResolveTargets(t *testing.T) {
 	ctx.Version = "1.2.3"
 	ctx.Git.CurrentTag = "v1.2.3"
 	ctx.Config.Gentoos = []config.GentooOverlay{{
-		GentooOverlay:     policyconfig.GentooOverlay{License: "MIT", MetadataPolicy: policyconfig.MetadataPolicy{Description: "{{ .ProjectName | title }} release"}},
-		GentooPublication: config.GentooPublication{Repository: config.RepoRef{Owner: "example", Name: "overlay", Token: "{{ .Env.OVERLAY_TOKEN }}", PullRequest: config.PullRequest{Enabled: true}}},
+		License: "MIT", Description: "{{ .ProjectName | title }} release",
+		Repository: config.RepoRef{Owner: "example", Name: "overlay", Token: "{{ .Env.OVERLAY_TOKEN }}", PullRequest: config.PullRequest{Enabled: true}},
 	}}
 	targets, err := resolveTargets(ctx)
 	if err != nil {

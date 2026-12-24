@@ -7,7 +7,7 @@ description: "Installing the GoReleaser Pro distribution."
 
 {{< cards cols="2" >}}
 {{< card link="https://github.com/goreleaser/goreleaser-pro/releases/tag/__VERSION__" title="Latest stable" subtitle="`__VERSION__`" >}}
-{{< card link="https://github.com/goreleaser/goreleaser-pro/releases/nightly" title="Latest nightly" subtitle="<span data-nightly-tag data-repo='goreleaser/goreleaser-pro'>loading…</span>" >}}
+{{< card link="https://github.com/goreleaser/goreleaser-pro/releases?q=nightly&expanded=true" title="Latest nightly" subtitle="<span data-nightly-tag data-repo='goreleaser/goreleaser-pro'>loading…</span>" >}}
 {{< /cards >}}
 
 See all releases on [GitHub](https://github.com/goreleaser/goreleaser-pro/releases).
@@ -121,13 +121,13 @@ You can use the [GoReleaser Dockerfile][dockerfile] as a starting point.
 Download the `.deb`, `.rpm`, or `.apk` packages from the releases page and
 install them with the appropriate tools.
 
-{{% g_button href="https://github.com/goreleaser/goreleaser-pro/releases/tag/__VERSION__" label="Download" icon="github" primary="true" %}}
+{{< g_button href="https://github.com/goreleaser/goreleaser-pro/releases/tag/__VERSION__" label="Download" icon="github" primary="true" >}}
 
 To install, after downloading the files, run:
 
 ```bash
 dpkg -i goreleaser*.deb
-rpm -ivh goreleaser*.rpm
+rpm -ivh --nosignature goreleaser*.rpm
 apk add --allow-untrusted goreleaser*.apk
 ```
 
@@ -150,7 +150,7 @@ curl -sfL https://goreleaser.com/static/run | DISTRIBUTION=pro VERSION=__VERSION
 Download the pre-compiled binaries from the releases page and copy them to the
 desired location:
 
-{{% g_button href="https://github.com/goreleaser/goreleaser-pro/releases/tag/__VERSION__" label="Download" icon="github" primary="true" %}}
+{{< g_button href="https://github.com/goreleaser/goreleaser-pro/releases/tag/__VERSION__" label="Download" icon="github" primary="true" >}}
 
 ## Verifying the artifacts
 
@@ -213,7 +213,7 @@ The file name is the archive name plus the `.sbom.json` suffix.
 
 Download them from the releases page:
 
-{{% g_button href="https://github.com/goreleaser/goreleaser-pro/releases/tag/__VERSION__" label="Download" icon="github" primary="true" %}}
+{{< g_button href="https://github.com/goreleaser/goreleaser-pro/releases/tag/__VERSION__" label="Download" icon="github" primary="true" >}}
 
 For example, to get the SBOM of the Linux x86-64 archive:
 
@@ -230,7 +230,7 @@ Nightly builds are pre-releases of the current code in the main branch.
 Use them for testing out new features only.
 
 Download the pre-compiled binaries from the
-[nightly release](https://github.com/goreleaser/goreleaser-pro/releases/nightly)
+[nightly release](https://github.com/goreleaser/goreleaser-pro/releases?q=nightly&expanded=true)
 and copy them to the desired location.
 
 [Docker](#docker) images are also available, look for tags with a `-nightly`

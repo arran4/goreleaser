@@ -4,6 +4,7 @@ import (
 	stdctx "context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -16,7 +17,7 @@ import (
 	"text/template"
 	"time"
 
-	"github.com/google/go-github/v91/github"
+	"github.com/google/go-github/v93/github"
 	"github.com/goreleaser/goreleaser/v2/internal/artifact"
 	"github.com/goreleaser/goreleaser/v2/internal/testctx"
 	"github.com/goreleaser/goreleaser/v2/internal/testlib"
@@ -107,6 +108,30 @@ func TestNewGitHubClient(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, githubURL+"/api/v3/", client.client.BaseURL())
 		require.Equal(t, githubURL+"/api/uploads/", client.client.UploadURL())
+	})
+
+	t.Run("authorization header", func(t *testing.T) {
+		t.Parallel()
+		for token, want := range map[string]string{
+			"":           "",
+			"test-token": "Bearer test-token",
+		} {
+			var got atomic.Value
+			srv := githubTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+				got.Store(r.Header.Get("Authorization"))
+				w.WriteHeader(http.StatusOK)
+				fmt.Fprint(w, `{"commits":[]}`)
+			})
+			ctx := testctx.WrapWithCfg(t.Context(), config.Project{
+				GitHubURLs: config.GitHubURLs{API: srv.URL + "/api/v3/"},
+			})
+			client, err := newGitHub(ctx, token)
+			require.NoError(t, err)
+			require.Equal(t, token == "", client.anonymous)
+			_, _, err = client.client.Repositories.CompareCommits(ctx, "owner", "repo", "v1.0.0", "v1.1.0", nil)
+			require.NoError(t, err)
+			require.Equal(t, want, got.Load(), "token %q", token)
+		}
 	})
 
 	t.Run("template invalid api", func(t *testing.T) {
@@ -390,6 +415,16 @@ func TestGitHubChangelog(t *testing.T) {
 			AuthorName:     "Octocat",
 			AuthorEmail:    "octo@cat",
 			AuthorUsername: "octocat",
+		},
+		{
+			SHA:     "3bb0e8a2c0bba8c4c3da0b0e0dbfd8f2b8e4b6a1",
+			Message: "Fix the remaining bugs",
+			Authors: []Author{{
+				Name:  "Jane Doe",
+				Email: "jane@example.com",
+			}},
+			AuthorName:  "Jane Doe",
+			AuthorEmail: "jane@example.com",
 		},
 	}, log)
 }
@@ -1040,6 +1075,38 @@ func TestGitHubCheckRateLimit(t *testing.T) {
 		require.ErrorIs(t, ctx.Err(), stdctx.Canceled)
 		require.Equal(t, now, time.Now(), "cancellation should not wait for the rate limit reset")
 	})
+}
+
+func TestGitHubCheckRateLimitTarget(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		anonymous        bool
+		limit, remaining int
+		sleeps           bool
+	}{
+		"anonymous with calls left": {anonymous: true, limit: 60, remaining: 59},
+		"anonymous almost out":      {anonymous: true, limit: 60, remaining: 5, sleeps: true},
+		"token with calls left":     {limit: 5000, remaining: 101},
+		"token almost out":          {limit: 5000, remaining: 100, sleeps: true},
+		"token with a low quota":    {limit: 100, remaining: 11, sleeps: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				client, _ := githubTestClient(t, func(w http.ResponseWriter, _ *http.Request) {
+					fmt.Fprintf(
+						w,
+						`{"resources":{"core":{"limit":%d,"remaining":%d,"reset":%d}}}`,
+						tc.limit, tc.remaining, time.Now().Add(time.Hour).Unix(),
+					)
+				})
+				client.anonymous = tc.anonymous
+				start := time.Now()
+				client.checkRateLimit(testctx.Wrap(t.Context()))
+				require.Equal(t, tc.sleeps, time.Since(start) > 0)
+			})
+		})
+	}
 }
 
 func TestGitHubCreateRelease(t *testing.T) {
@@ -2026,6 +2093,42 @@ func TestGitHubUploadReplaceExistingAfterRetry(t *testing.T) {
 	require.NoError(t, err)
 	require.EqualValues(t, 3, uploads.Load())
 	require.EqualValues(t, 789, assetID.Load())
+}
+
+func TestGitHubUploadRepositoryMoved(t *testing.T) {
+	t.Parallel()
+	var uploads atomic.Int64
+	srv := githubTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+		defer r.Body.Close()
+		if strings.HasSuffix(r.URL.Path, "/releases/123/assets") && r.Method == http.MethodPost {
+			uploads.Add(1)
+			w.WriteHeader(http.StatusTemporaryRedirect)
+			return
+		}
+		t.Error("unhandled request: " + r.Method + " " + r.URL.Path)
+	})
+	ctx := testctx.WrapWithCfg(t.Context(), config.Project{
+		GitHubURLs: config.GitHubURLs{
+			API:    srv.URL,
+			Upload: srv.URL,
+		},
+		Release: config.Release{
+			GitHub: config.Repo{Owner: "owner", Name: "name"},
+		},
+		Retry: config.Retry{Attempts: 3},
+	})
+	client, err := newGitHub(ctx, "test-token")
+	require.NoError(t, err)
+	f, err := os.CreateTemp(t.TempDir(), "upload-test")
+	require.NoError(t, err)
+	fmt.Fprint(f, "test content")
+	require.NoError(t, f.Close())
+	err = client.Upload(ctx, "123", &artifact.Artifact{Name: "test-file.txt", Path: f.Name()})
+	require.ErrorContains(t, err, "307")
+	require.ErrorContains(t, err, "the repository owner/name may have been renamed or transferred")
+	_, ok := errors.AsType[*github.RedirectionError](err)
+	require.True(t, ok, "redirection error should still be unwrappable")
+	require.EqualValues(t, 1, uploads.Load(), "redirects should not be retried")
 }
 
 func TestGitHubUploadNoReplace(t *testing.T) {

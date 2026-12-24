@@ -527,6 +527,7 @@ func TestRunPipeMultipleConfigurations(t *testing.T) {
 			ProjectName: "foo",
 			AURs: []config.AUR{
 				{
+					Name:    "disabled",
 					Disable: "true",
 				},
 				{
@@ -591,7 +592,7 @@ func TestRunPipeMultipleConfigurations(t *testing.T) {
 	require.True(t, pipe.IsSkip(runAll(ctx, client)), "should partial skip")
 	require.NoError(t, Pipe{}.Publish(ctx))
 
-	files, err := git.Run(t.Context(), "-C", url, "ls-tree", "-r", "--name-only", "master")
+	files, err := git.Run(ctx, "-C", url, "ls-tree", "-r", "--name-only", "master")
 	require.NoError(t, err)
 	require.Subset(t, strings.Split(strings.TrimSpace(files), "\n"), []string{
 		"foo/.SRCINFO", "foo/PKGBUILD", "bar/.SRCINFO", "bar/PKGBUILD",
@@ -613,6 +614,7 @@ func TestRunPipeRejectsDuplicateArchitectures(t *testing.T) {
 	type archiveSpec struct {
 		id     string
 		goarch string
+		format string
 	}
 
 	for name, tt := range map[string]struct {
@@ -642,6 +644,21 @@ func TestRunPipeRejectsDuplicateArchitectures(t *testing.T) {
 				{id: "bar", goarch: "arm64"},
 			},
 		},
+		"single id, multiple formats": {
+			archive: []archiveSpec{
+				{id: "foo", goarch: "amd64", format: "tar.gz"},
+				{id: "foo", goarch: "amd64", format: "zip"},
+			},
+			wantErr: true,
+		},
+		"single id, multiple formats, filtered by ids": {
+			ids: []string{"foo"},
+			archive: []archiveSpec{
+				{id: "foo", goarch: "amd64", format: "tar.gz"},
+				{id: "foo", goarch: "amd64", format: "zip"},
+			},
+			wantErr: true,
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			folder := t.TempDir()
@@ -659,9 +676,14 @@ func TestRunPipeRejectsDuplicateArchitectures(t *testing.T) {
 			)
 
 			for _, archive := range tt.archive {
-				path := filepath.Join(folder, archive.id+".tar.gz")
+				format := archive.format
+				if format == "" {
+					format = "tar.gz"
+				}
+				name := archive.id + "." + format
+				path := filepath.Join(folder, name)
 				ctx.Artifacts.Add(&artifact.Artifact{
-					Name:    archive.id + ".tar.gz",
+					Name:    name,
 					Path:    path,
 					Goos:    "linux",
 					Goarch:  archive.goarch,
@@ -669,7 +691,7 @@ func TestRunPipeRejectsDuplicateArchitectures(t *testing.T) {
 					Type:    artifact.UploadableArchive,
 					Extra: map[string]any{
 						artifact.ExtraID:       archive.id,
-						artifact.ExtraFormat:   "tar.gz",
+						artifact.ExtraFormat:   format,
 						artifact.ExtraBinaries: []string{"foo"},
 					},
 				})
@@ -681,7 +703,7 @@ func TestRunPipeRejectsDuplicateArchitectures(t *testing.T) {
 			require.NoError(t, Pipe{}.Default(ctx))
 			err := runAll(ctx, client.NewMock())
 			if tt.wantErr {
-				require.EqualError(t, err, "one aur can handle only one archive of each architecture")
+				require.ErrorIs(t, err, ErrMultipleArchivesSameArch)
 				return
 			}
 			require.NoError(t, err)
@@ -786,6 +808,168 @@ func TestRunPipeDefaultPackageUsesArchitectureWrapper(t *testing.T) {
 	pkgbuild := filepath.Join(folder, "aur", "foo-bin.pkgbuild")
 	runPackage(t, pkgbuild, "x86_64", "foo_linux_amd64", "amd64 payload")
 	runPackage(t, pkgbuild, "aarch64", "foo_linux_arm64", "arm64 payload")
+}
+
+func TestRunPipeDefaultPackageInstallsAllBinaries(t *testing.T) {
+	folder := t.TempDir()
+	ctx := testctx.WrapWithCfg(
+		t.Context(),
+		config.Project{
+			Dist:        folder,
+			ProjectName: "foo",
+			AURs:        []config.AUR{{}},
+		},
+		testctx.GitHubTokenType,
+		testctx.WithVersion("1.2.1"),
+		testctx.WithCurrentTag("v1.2.1"),
+		testctx.WithSemver(1, 2, 1, ""),
+	)
+
+	path := filepath.Join(folder, "foo_linux_amd64.tar.gz")
+	ctx.Artifacts.Add(&artifact.Artifact{
+		Name:    "foo_linux_amd64.tar.gz",
+		Path:    path,
+		Goos:    "linux",
+		Goarch:  "amd64",
+		Goamd64: "v1",
+		Type:    artifact.UploadableArchive,
+		Extra: map[string]any{
+			artifact.ExtraID:        "foo",
+			artifact.ExtraFormat:    "tar.gz",
+			artifact.ExtraBinaries:  []string{"foo", "foo-helper"},
+			artifact.ExtraWrappedIn: "foo_linux_amd64",
+		},
+	})
+	f, err := os.Create(path)
+	require.NoError(t, err)
+	require.NoError(t, f.Close())
+
+	require.NoError(t, Pipe{}.Default(ctx))
+	require.NoError(t, runAll(ctx, client.NewMock()))
+
+	bts, err := os.ReadFile(filepath.Join(folder, "aur", "foo-bin.pkgbuild"))
+	require.NoError(t, err)
+	pkgbuild := string(bts)
+	require.Contains(t, pkgbuild, `install -Dm755 "./foo_linux_amd64/foo" "${pkgdir}/usr/bin/foo"`)
+	require.Contains(t, pkgbuild, `install -Dm755 "./foo_linux_amd64/foo-helper" "${pkgdir}/usr/bin/foo-helper"`)
+}
+
+func TestRunPipeDefaultPackageBinaryInSubdirectory(t *testing.T) {
+	for name, tt := range map[string]struct {
+		art    artifact.Artifact
+		source string
+	}{
+		"archive": {
+			art: artifact.Artifact{
+				Name: "foo_linux_amd64.tar.gz",
+				Type: artifact.UploadableArchive,
+				Extra: map[string]any{
+					artifact.ExtraID:        "foo",
+					artifact.ExtraFormat:    "tar.gz",
+					artifact.ExtraBinaries:  []string{"bin/foo"},
+					artifact.ExtraWrappedIn: "foo_linux_amd64",
+				},
+			},
+			source: "foo_linux_amd64/bin/foo",
+		},
+		"binary": {
+			art: artifact.Artifact{
+				Name: "foo_linux_amd64",
+				Type: artifact.UploadableBinary,
+				Extra: map[string]any{
+					artifact.ExtraID:     "foo",
+					artifact.ExtraFormat: "binary",
+					artifact.ExtraBinary: "bin/foo",
+				},
+			},
+			source: "foo-bin_1.2.1_x86_64.binary",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			folder := t.TempDir()
+			ctx := testctx.WrapWithCfg(
+				t.Context(),
+				config.Project{
+					Dist:        folder,
+					ProjectName: "foo",
+					AURs:        []config.AUR{{}},
+				},
+				testctx.GitHubTokenType,
+				testctx.WithVersion("1.2.1"),
+				testctx.WithCurrentTag("v1.2.1"),
+				testctx.WithSemver(1, 2, 1, ""),
+			)
+
+			art := tt.art
+			art.Path = filepath.Join(folder, art.Name)
+			art.Goos = "linux"
+			art.Goarch = "amd64"
+			art.Goamd64 = "v1"
+			ctx.Artifacts.Add(&art)
+			f, err := os.Create(art.Path)
+			require.NoError(t, err)
+			require.NoError(t, f.Close())
+
+			require.NoError(t, Pipe{}.Default(ctx))
+			require.NoError(t, runAll(ctx, client.NewMock()))
+
+			pkgbuild := filepath.Join(folder, "aur", "foo-bin.pkgbuild")
+			bts, err := os.ReadFile(pkgbuild)
+			require.NoError(t, err)
+			require.Contains(t, string(bts), `"${pkgdir}/usr/bin/foo"`)
+			runPackageWithSource(t, pkgbuild, "x86_64", tt.source, "payload")
+		})
+	}
+}
+
+func TestRunPipeDefaultPackageSameBinaryNameInSubdirectories(t *testing.T) {
+	for name, pkg := range map[string]string{
+		"default": "",
+		"custom":  `install -Dm755 "./foo_linux_amd64/client/foo" "${pkgdir}/usr/bin/foo-client"`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			folder := t.TempDir()
+			ctx := testctx.WrapWithCfg(
+				t.Context(),
+				config.Project{
+					Dist:        folder,
+					ProjectName: "foo",
+					AURs:        []config.AUR{{Package: pkg}},
+				},
+				testctx.GitHubTokenType,
+				testctx.WithVersion("1.2.1"),
+				testctx.WithCurrentTag("v1.2.1"),
+				testctx.WithSemver(1, 2, 1, ""),
+			)
+
+			path := filepath.Join(folder, "foo_linux_amd64.tar.gz")
+			ctx.Artifacts.Add(&artifact.Artifact{
+				Name:    "foo_linux_amd64.tar.gz",
+				Path:    path,
+				Goos:    "linux",
+				Goarch:  "amd64",
+				Goamd64: "v1",
+				Type:    artifact.UploadableArchive,
+				Extra: map[string]any{
+					artifact.ExtraID:        "foo",
+					artifact.ExtraFormat:    "tar.gz",
+					artifact.ExtraBinaries:  []string{"client/foo", "server/foo"},
+					artifact.ExtraWrappedIn: "foo_linux_amd64",
+				},
+			})
+			f, err := os.Create(path)
+			require.NoError(t, err)
+			require.NoError(t, f.Close())
+
+			require.NoError(t, Pipe{}.Default(ctx))
+			err = runAll(ctx, client.NewMock())
+			if pkg != "" {
+				require.NoError(t, err)
+				return
+			}
+			require.EqualError(t, err, `foo_linux_amd64.tar.gz: binaries "client/foo" and "server/foo" would both be installed as /usr/bin/foo, set package to install them`)
+		})
+	}
 }
 
 func TestRunPipeBinaryRelease(t *testing.T) {
@@ -1072,7 +1256,7 @@ func TestSkip(t *testing.T) {
 func requireEqualRepoFilesMap(tb testing.TB, repoDir, url string, files map[string]string) {
 	tb.Helper()
 	dir := tb.TempDir()
-	_, err := git.Run(tb.Context(), "-C", dir, "clone", url, "repo")
+	_, err := git.Run(testctx.Wrap(tb.Context()), "-C", dir, "clone", url, "repo")
 	require.NoError(tb, err)
 
 	for reponame, distpath := range files {
@@ -1143,6 +1327,68 @@ func TestRunPipeTemplatedDescriptionWithQuotes(t *testing.T) {
 	require.Contains(t, string(bts), `url='https://example.com/~o'\''brien'`)
 	require.Contains(t, string(bts), `license=('Nobody'\''s')`)
 	require.Contains(t, string(bts), `provides=('fo'\''o' 'bar')`)
+}
+
+func TestRunPipeDescriptionIsTemplatedOnce(t *testing.T) {
+	for _, description := range []string{
+		`It's {{ "{{ .Env.SECRET }}" }} and {{ "{{ .Tag }}" }}`,
+		`{{ .Env.DESCRIPTION }}`,
+		`{{ .TagSubject }}`,
+	} {
+		t.Run(description, func(t *testing.T) {
+			folder := t.TempDir()
+			ctx := testctx.WrapWithCfg(
+				t.Context(),
+				config.Project{
+					Dist:        folder,
+					ProjectName: "foo",
+					AURs: []config.AUR{{
+						Description: description,
+					}},
+					Env: []string{
+						`DESCRIPTION=It's {{ .Env.SECRET }} and {{ .Tag }}`,
+						`SECRET=do-not-expand`,
+					},
+				},
+				testctx.GitHubTokenType,
+				testctx.WithVersion("1.2.1"),
+				testctx.WithCurrentTag("v1.2.1"),
+				testctx.WithSemver(1, 2, 1, ""),
+			)
+			ctx.Git.TagSubject = `It's {{ .Env.SECRET }} and {{ .Tag }}`
+
+			path := filepath.Join(folder, "foo_linux_amd64")
+			ctx.Artifacts.Add(&artifact.Artifact{
+				Name:    "foo_linux_amd64",
+				Path:    path,
+				Goos:    "linux",
+				Goarch:  "amd64",
+				Goamd64: "v1",
+				Type:    artifact.UploadableBinary,
+				Extra: map[string]any{
+					artifact.ExtraID:     "foo",
+					artifact.ExtraFormat: "binary",
+					artifact.ExtraBinary: "foo",
+				},
+			})
+			f, err := os.Create(path)
+			require.NoError(t, err)
+			require.NoError(t, f.Close())
+
+			require.NoError(t, Pipe{}.Default(ctx))
+			require.NoError(t, runAll(ctx, client.NewMock()))
+
+			pkgbuild, err := os.ReadFile(filepath.Join(folder, "aur", "foo-bin.pkgbuild"))
+			require.NoError(t, err)
+			require.NotContains(t, string(pkgbuild), "do-not-expand")
+			require.Contains(t, string(pkgbuild), "pkgdesc='It'\\''s {{ .Env.SECRET }} and {{ .Tag }}'\n")
+
+			srcinfo, err := os.ReadFile(filepath.Join(folder, "aur", "foo-bin.srcinfo"))
+			require.NoError(t, err)
+			require.NotContains(t, string(srcinfo), "do-not-expand")
+			require.Contains(t, string(srcinfo), "\tpkgdesc = It's {{ .Env.SECRET }} and {{ .Tag }}\n")
+		})
+	}
 }
 
 func TestRunPipeMetadataQuotingIsLossless(t *testing.T) {
@@ -1234,4 +1480,47 @@ cp "$src" "$dst"
 	bts, err := os.ReadFile(filepath.Join(pkgdir, "usr/bin/foo"))
 	require.NoError(tb, err)
 	require.Equal(tb, payload, string(bts))
+}
+
+func TestDefaultDuplicateNames(t *testing.T) {
+	newCtx := func(names ...string) *context.Context {
+		cfg := config.Project{ProjectName: "tool"}
+		for _, name := range names {
+			cfg.AURs = append(cfg.AURs, config.AUR{Name: name})
+		}
+		return testctx.WrapWithCfg(t.Context(), cfg)
+	}
+
+	t.Run("duplicate", func(t *testing.T) {
+		require.ErrorContains(
+			t,
+			Pipe{}.Default(newCtx("tool", "tool")),
+			"found 2 aurs with the ID 'tool-bin', please fix your config",
+		)
+	})
+
+	t.Run("duplicate default name", func(t *testing.T) {
+		require.ErrorContains(
+			t,
+			Pipe{}.Default(newCtx("", "")),
+			"found 2 aurs with the ID 'tool-bin', please fix your config",
+		)
+	})
+
+	t.Run("duplicate even if disabled", func(t *testing.T) {
+		cfg := config.Project{ProjectName: "tool"}
+		cfg.AURs = []config.AUR{
+			{Name: "tool", Disable: "true"},
+			{Name: "tool"},
+		}
+		require.ErrorContains(
+			t,
+			Pipe{}.Default(testctx.WrapWithCfg(t.Context(), cfg)),
+			"found 2 aurs with the ID 'tool-bin', please fix your config",
+		)
+	})
+
+	t.Run("unique", func(t *testing.T) {
+		require.NoError(t, Pipe{}.Default(newCtx("tool", "other-tool")))
+	})
 }

@@ -1,5 +1,6 @@
 ---
 title: "Git"
+description: "Configure GoReleaser Git tag sorting, tag exclusion patterns, and tag prefix behavior."
 weight: 100
 ---
 
@@ -59,8 +60,6 @@ which is different from what other git sorting options might give you.
 ## Smart semver sorting
 
 {{< g_version "v2.12" >}}
-
-{{< g_experimental >}}
 
 {{< g_featpro >}}
 

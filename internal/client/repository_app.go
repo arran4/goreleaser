@@ -7,7 +7,7 @@ import (
 	"os"
 	"path/filepath"
 
-	"github.com/google/go-github/v91/github"
+	"github.com/google/go-github/v93/github"
 	"github.com/goreleaser/goreleaser/v2/pkg/context"
 )
 
@@ -48,7 +48,7 @@ func (c *githubClient) commitAppPackage(ctx *context.Context, repo Repo, message
 			return err
 		}
 		blob, _, err := githubDo(ctx, func() (*github.Blob, *github.Response, error) {
-			return c.client.Git.CreateBlob(ctx, repo.Owner, repo.Name, github.Blob{Content: new(base64.StdEncoding.EncodeToString(content)), Encoding: new("base64")})
+			return c.client.Git.CreateBlob(ctx, repo.Owner, repo.Name, github.Blob{Content: base64.StdEncoding.EncodeToString(content), Encoding: new("base64")})
 		})
 		if err != nil {
 			return err

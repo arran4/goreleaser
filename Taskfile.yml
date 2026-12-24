@@ -127,10 +127,10 @@ tasks:
   docs:generate:
     desc: Generate docs
     cmds:
-      - scripts/copy-doc.sh CONTRIBUTING.md www/content/resources/contributing.md
-      - scripts/copy-doc.sh USERS.md www/content/resources/users.md
-      - scripts/copy-doc.sh EULA.md www/content/resources/eula.md
-      - scripts/copy-doc.sh SECURITY.md www/content/resources/security.md
+      - bash scripts/copy-doc.sh CONTRIBUTING.md www/content/resources/contributing.md
+      - bash scripts/copy-doc.sh USERS.md www/content/resources/users.md
+      - bash scripts/copy-doc.sh EULA.md www/content/resources/eula.md
+      - bash scripts/copy-doc.sh SECURITY.md www/content/resources/security.md
     sources:
       - CONTRIBUTING.md
       - USERS.md
@@ -175,7 +175,7 @@ tasks:
     desc: Download and resize images
     cmds:
       - wget -O www/static/favicon.svg https://raw.githubusercontent.com/goreleaser/artwork/refs/heads/master/goreleaser.svg
-      - wget -O www/static/card.png https://raw.githubusercontent.com/goreleaser/artwork/master/twitter-card.png
+      - wget -O www/static/card.png https://raw.githubusercontent.com/goreleaser/artwork/master/twitter-card-1200x630.png
       - wget -O www/static/hero.png https://raw.githubusercontent.com/goreleaser/artwork/master/hero.png
       - convert -background none www/static/favicon.svg -define icon:auto-resize=64,48,32,16 www/static/favicon.ico
       - convert -background none www/static/favicon.svg -resize 16x16 -depth 8 www/static/favicon-16x16.png
@@ -205,6 +205,7 @@ tasks:
     desc: Test docs with htmltest
     cmds:
       - task: docs:generate
+      - cd www && go test ./...
       - cd www && hugo --minify --baseURL "/"
       - htmltest www/public -c www/htmltest.yml
 
@@ -241,7 +242,7 @@ tasks:
   goreleaser:test:rpm:
     desc: Tests rpm packages
     vars:
-      rpm: "rpm --nodeps -ivh"
+      rpm: "rpm --nodeps --nosignature -ivh"
     cmds:
       - task: goreleaser:test:pkg
         vars:

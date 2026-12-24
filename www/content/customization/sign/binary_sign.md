@@ -1,5 +1,6 @@
 ---
 title: "Signing binaries"
+description: "Sign built binaries with GPG or custom tools before archiving in GoReleaser."
 linkTitle: "Binaries"
 weight: 10
 ---
@@ -33,7 +34,7 @@ binary_signs:
 
     # Name of the signature file.
     #
-    # Default: '${artifact}_{{ .Os }}_{{ .Arch }}{{ with .Arm }}v{{ . }}{{ end }}{{ with .Mips }}_{{ . }}{{ end }}{{ if not (eq .Amd64 "v1") }}{{ .Amd64 }}{{ end }}'.
+    # Default: '${artifact}_{{ .Os }}_{{ .Arch }}{{ targetVariant . }}'.
     # Templates: allowed.
     signature: "${artifact}_sig"
 
@@ -100,6 +101,9 @@ binary_signs:
 
     # List of environment variables that will be passed to the signing command
     # as well as the templates.
+    #
+    # Templates: allowed.
+    # Entries can use `.Env`, including the entries defined before them.
     env:
       - FOO=bar
       - HONK=honkhonk

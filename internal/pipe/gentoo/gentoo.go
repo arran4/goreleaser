@@ -2,7 +2,8 @@ package gentoo
 
 import (
 	"crypto/sha256"
-	"fmt"
+	"encoding/hex"
+	"errors"
 	"io/fs"
 	"maps"
 	"os"
@@ -29,6 +30,7 @@ func (Pipe) ContinueOnError() bool { return true }
 func (Pipe) Skip(ctx *context.Context) bool {
 	return skips.Any(ctx, skips.Gentoo) || len(ctx.Config.Gentoos) == 0
 }
+
 func (Pipe) Default(ctx *context.Context) error {
 	for i := range ctx.Config.Gentoos {
 		cfg := &ctx.Config.Gentoos[i]
@@ -64,7 +66,7 @@ func (p Pipe) run(ctx *context.Context, cli client.ReleaseURLTemplater, source f
 		}
 		if !skip && !skips.Any(ctx, skips.Publish) && !ctx.Snapshot && t.publication.CommitAuthor.UseGitHubAppToken &&
 			(ctx.TokenType != context.TokenTypeGitHub || t.publication.Repository.Git.URL != "") {
-			return fmt.Errorf("Gentoo GitHub App commit identity requires the GitHub API provider")
+			return errors.New("gentoo GitHub App commit identity requires the GitHub API provider")
 		}
 		c, err := candidate(ctx, t.policy, uri, source)
 		if err != nil {
@@ -81,15 +83,15 @@ func writePreview(ctx *context.Context, t target, c overlay.Candidate) error {
 	// IDs need not be filesystem paths and destinations can repeat across
 	// repositories. Keep per-target local previews in distinct directories.
 	sum := sha256.Sum256([]byte(t.policy.ID))
-	dir := filepath.Join(ctx.Config.Dist, "gentoo", fmt.Sprintf("%x", sum[:8]))
+	dir := filepath.Join(ctx.Config.Dist, "gentoo", hex.EncodeToString(sum[:8]))
 	pkg := t.policy.PackageDir()
 	filename := path.Join(pkg, t.policy.PackageName()+"-"+c.Version+".ebuild")
 	write := func(name string, data []byte, typ artifact.Type) error {
 		local := filepath.Join(dir, filepath.FromSlash(name))
-		if err := os.MkdirAll(filepath.Dir(local), 0755); err != nil {
+		if err := os.MkdirAll(filepath.Dir(local), 0o755); err != nil {
 			return err
 		}
-		if err := os.WriteFile(local, data, 0644); err != nil {
+		if err := os.WriteFile(local, data, 0o644); err != nil {
 			return err
 		}
 		ctx.Artifacts.Add(&artifact.Artifact{Name: path.Base(name), Path: local, Type: typ, Extra: artifact.Extras{artifact.ExtraID: t.policy.ID}})
@@ -179,6 +181,6 @@ func publicationSkipped(ctx *context.Context, t target) (bool, error) {
 	case "", "false":
 		return false, nil
 	default:
-		return false, fmt.Errorf("Gentoo skip_upload must be true, false or auto")
+		return false, errors.New("gentoo skip_upload must be true, false or auto")
 	}
 }

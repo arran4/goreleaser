@@ -25,7 +25,7 @@ func TestGitHubAppPackageCommit(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
 			payload := []byte{0xff, 0x00, 0x01, 0x0a}
-			if err := os.WriteFile(filepath.Join(dir, "new"), payload, 0644); err != nil {
+			if err := os.WriteFile(filepath.Join(dir, "new"), payload, 0o644); err != nil {
 				t.Fatal(err)
 			}
 			mutations, commitCount, treeCount := 0, 0, 0

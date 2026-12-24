@@ -2,11 +2,12 @@ package config
 
 import (
 	"encoding/json"
-	"github.com/invopop/jsonschema"
-	validator "github.com/santhosh-tekuri/jsonschema/v5"
 	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/invopop/jsonschema"
+	validator "github.com/santhosh-tekuri/jsonschema/v5"
 
 	"github.com/goreleaser/goreleaser/v2/internal/yaml"
 )

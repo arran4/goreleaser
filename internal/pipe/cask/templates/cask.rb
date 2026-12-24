@@ -33,6 +33,11 @@ cask "{{ .Name }}" do
   {{ conflicts . }}
   {{- end }}
 
+  {{- if and .MacOSPackages (not .LinuxPackages) }}
+  {{- /* macOS-only cask: without this, `brew tap` (readall, os=all) fails with
+    "Missing Linux stanzas" for the Linux contexts. */}}
+  depends_on :macos
+  {{- end }}
   {{- with .Dependencies }}
   {{ depends  . }}
   {{- end }}
@@ -48,31 +53,23 @@ cask "{{ .Name }}" do
   {{- with .Completions.Bash }}
   bash_completion "{{ . }}"
   {{- end }}
-  {{- with .Completions.Fish }}
-  fish_completion "{{ . }}"
-  {{- end }}
   {{- with .Completions.Zsh }}
   zsh_completion "{{ . }}"
+  {{- end }}
+  {{- with .Completions.Fish }}
+  fish_completion "{{ . }}"
   {{- end }}
 
   {{ with .Service -}}
   service "{{ . }}"
   {{- end }}
 
-  {{ with .Hooks.Pre.Install -}}
-  preflight do
-    {{- range (split .) }}
-    {{ . }}
-    {{- end }}
-  end
+  {{ with flight "preflight" .Hooks.Pre.InstallSteps .Hooks.Pre.Install -}}
+  {{ . }}
   {{- end }}
 
-  {{ with .Hooks.Post.Install -}}
-  postflight do
-    {{- range (split .) }}
-    {{ . }}
-    {{- end }}
-  end
+  {{ with flight "postflight" .Hooks.Post.InstallSteps .Hooks.Post.Install -}}
+  {{ . }}
   {{- end }}
 
   {{- /*
@@ -85,20 +82,12 @@ cask "{{ .Name }}" do
   {{ . }}
   {{- end }}
 
-  {{ with .Hooks.Pre.Uninstall -}}
-  uninstall_preflight do
-    {{- range (split .) }}
-    {{ . }}
-    {{- end }}
-  end
+  {{ with flight "uninstall_preflight" .Hooks.Pre.UninstallSteps .Hooks.Pre.Uninstall -}}
+  {{ . }}
   {{- end }}
 
-  {{ with .Hooks.Post.Uninstall -}}
-  uninstall_postflight do
-    {{- range (split .) }}
-    {{ . }}
-    {{- end }}
-  end
+  {{ with flight "uninstall_postflight" .Hooks.Post.UninstallSteps .Hooks.Post.Uninstall -}}
+  {{ . }}
   {{- end }}
 
   {{ uninstall .Uninstall }}
@@ -107,7 +96,7 @@ cask "{{ .Name }}" do
 
   {{- with .Caveats }}
 
-  caveats <<~EOS
+  caveats <<~'EOS'
     {{- range (split .) }}
     {{ . -}}
     {{- end }}

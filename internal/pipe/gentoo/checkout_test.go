@@ -27,13 +27,13 @@ func TestApplyCandidateExactGitCheckout(t *testing.T) {
 	run("init", "--quiet")
 	run("config", "user.name", "Fixture")
 	run("config", "user.email", "fixture@example.invalid")
-	if err := os.MkdirAll(filepath.Join(dir, "metadata"), 0755); err != nil {
+	if err := os.MkdirAll(filepath.Join(dir, "metadata"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, "metadata/layout.conf"), []byte("thin-manifests = true\nmanifest-hashes = BLAKE2B SHA512\n"), 0644); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "metadata/layout.conf"), []byte("thin-manifests = true\nmanifest-hashes = BLAKE2B SHA512\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, "unrelated.txt"), []byte("untouched\n"), 0644); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "unrelated.txt"), []byte("untouched\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	run("add", "--all")
@@ -57,7 +57,7 @@ func TestApplyCandidateExactGitCheckout(t *testing.T) {
 	if _, err := applyCandidate(ctx, dir, strings.Repeat("0", 40), policies[0], cand); err == nil {
 		t.Fatal("stale revision accepted")
 	}
-	if err := os.WriteFile(filepath.Join(dir, "unrelated.txt"), []byte("dirty\n"), 0644); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "unrelated.txt"), []byte("dirty\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := applyCandidate(ctx, dir, base, policies[0], cand); err == nil {

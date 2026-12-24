@@ -1,7 +1,7 @@
 package gentoo
 
 import (
-	"fmt"
+	"errors"
 	"strings"
 
 	policyconfig "github.com/arran4/gentoo-overlay-publisher/config"
@@ -17,11 +17,11 @@ import (
 func applyCandidate(ctx *context.Context, dir, revision string, policy policyconfig.Resolved, candidate overlay.Candidate) (overlay.ChangeSet, error) {
 	head, err := git.Run(ctx, "-C", dir, "rev-parse", "HEAD")
 	if err != nil || strings.TrimSpace(head) != revision || revision == "" {
-		return overlay.ChangeSet{}, fmt.Errorf("overlay checkout is not at the expected revision")
+		return overlay.ChangeSet{}, errors.New("overlay checkout is not at the expected revision")
 	}
 	status, err := git.Run(ctx, "-C", dir, "status", "--porcelain", "--untracked-files=all")
 	if err != nil || status != "" {
-		return overlay.ChangeSet{}, fmt.Errorf("overlay checkout is not clean")
+		return overlay.ChangeSet{}, errors.New("overlay checkout is not clean")
 	}
 	checkout := localoverlay.Checkout{Directory: dir, Base: revision}
 	snapshot, err := checkout.Read(policy)

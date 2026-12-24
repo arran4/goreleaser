@@ -8,7 +8,7 @@ import (
 	"net/url"
 
 	"code.gitea.io/sdk/gitea"
-	"github.com/google/go-github/v91/github"
+	"github.com/google/go-github/v93/github"
 	"github.com/goreleaser/goreleaser/v2/internal/tmpl"
 	"github.com/goreleaser/goreleaser/v2/pkg/config"
 	"github.com/goreleaser/goreleaser/v2/pkg/context"
@@ -124,7 +124,7 @@ func repositoryGitUsername(ctx *context.Context, cli Client, token string) (stri
 // EditPackageRepository applies one package edit through the existing release
 // provider or explicit SSH configuration, and then opens the configured review
 // request using GoReleaser's existing provider client.
-func EditPackageRepository(ctx *context.Context, cli Client, ref config.RepoRef, author config.CommitAuthor, message string, edit RepositoryEditor) (bool, string, error) {
+func EditPackageRepository(ctx *context.Context, cli Client, ref config.RepoRef, author config.CommitAuthor, message string, edit RepositoryEditor) (changed bool, reviewURL string, retErr error) {
 	targetRepo := RepoFromRef(ref)
 	if ref.Git.URL != "" {
 		if author.UseGitHubAppToken {
@@ -138,7 +138,7 @@ func EditPackageRepository(ctx *context.Context, cli Client, ref config.RepoRef,
 			return false, "", err
 		}
 		if cleanup != nil {
-			defer cleanup()
+			defer func() { retErr = errors.Join(retErr, cleanup()) }()
 		}
 		cmd, err := tmpl.New(ctx).WithExtraFields(tmpl.Fields{"KeyPath": key}).Apply(cmp.Or(ref.Git.SSHCommand, DefaultGitSSHCommand))
 		if err != nil {

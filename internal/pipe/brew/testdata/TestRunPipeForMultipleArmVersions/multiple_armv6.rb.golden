@@ -7,8 +7,8 @@ class MultipleArmv6 < Formula
   homepage "https://github.com/goreleaser"
   version "1.0.1"
 
-  depends_on "bash" => :recommended
   depends_on "zsh"
+  depends_on "bash" => :recommended
 
   on_macos do
     url "https://dummyhost/download/v1.0.1/bin.tar.gz"
@@ -20,7 +20,7 @@ class MultipleArmv6 < Formula
 
     if Hardware::CPU.arm?
       def caveats
-        <<~EOS
+        <<~'EOS'
           The darwin_arm64 architecture is not supported for the MultipleArmv6
           formula at this time. The darwin_amd64 binary may work in compatibility
           mode, but it might not be fully supported.
@@ -50,7 +50,7 @@ class MultipleArmv6 < Formula
   conflicts_with "qt"
 
   def caveats
-    <<~EOS
+    <<~'EOS'
       don't do this multiple_armv6
     EOS
   end
