@@ -1,5 +1,6 @@
 ---
 title: "GitLab"
+description: "Configure GitLab subgroups, project IDs, tokens, and self-hosted release settings in GoReleaser."
 weight: 20
 ---
 
@@ -90,6 +91,15 @@ gitlab_urls:
 > use the [HTTP upload
 > pipe](/customization/publish/upload/#gitlab-generic-package-registry)
 > instead.
+
+## Asset link types
+
+GitLab groups release assets by [link type](https://docs.gitlab.com/ee/api/releases/links.html#create-a-release-link).
+GoReleaser marks archives, binaries, Linux packages (and other package-like
+artifacts such as Makeself, MSIX, Flatpak, source RPMs and Python
+distributions) as `package`.
+Everything else — checksums, signatures, certificates, SBOMs, extra files and
+source archives — is left as `other`.
 
 ## Example release
 

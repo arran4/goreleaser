@@ -13,6 +13,7 @@ import (
 	"github.com/goreleaser/goreleaser/v2/internal/client"
 	"github.com/goreleaser/goreleaser/v2/internal/git"
 	"github.com/goreleaser/goreleaser/v2/internal/golden"
+	"github.com/goreleaser/goreleaser/v2/internal/skips"
 	"github.com/goreleaser/goreleaser/v2/internal/testctx"
 	"github.com/goreleaser/goreleaser/v2/internal/testlib"
 	"github.com/goreleaser/goreleaser/v2/pkg/config"
@@ -887,6 +888,13 @@ func TestSkip(t *testing.T) {
 		require.True(t, b)
 	})
 
+	t.Run("skip flag", func(t *testing.T) {
+		ctx := testctx.Wrap(t.Context(), testctx.Skip(skips.Changelog))
+		b, err := Pipe{}.Skip(ctx)
+		require.NoError(t, err)
+		require.True(t, b)
+	})
+
 	t.Run("skip/disable", func(t *testing.T) {
 		ctx := testctx.WrapWithCfg(t.Context(), config.Project{
 			Changelog: config.Changelog{
@@ -1487,7 +1495,7 @@ func ensureCommitHashLen(tb testing.TB, log string, l int) {
 func withFirstCommit(tb testing.TB) testctx.Opt {
 	tb.Helper()
 	return func(ctx *context.Context) {
-		s, err := git.Clean(git.Run(tb.Context(), "rev-list", "--max-parents=0", "HEAD"))
+		s, err := git.Clean(git.Run(ctx, "rev-list", "--max-parents=0", "HEAD"))
 		require.NoError(tb, err)
 		ctx.Git.FirstCommit = s
 	}
@@ -1496,7 +1504,7 @@ func withFirstCommit(tb testing.TB) testctx.Opt {
 func gitCommitWithAuthor(tb testing.TB, name, email, msg string) {
 	tb.Helper()
 	out, err := git.Run(
-		tb.Context(),
+		testctx.Wrap(tb.Context()),
 		"-c", "user.name="+name,
 		"-c", "user.email="+email,
 		"-c", "commit.gpgSign=false",

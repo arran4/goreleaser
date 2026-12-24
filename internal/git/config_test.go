@@ -4,25 +4,26 @@ import (
 	"testing"
 
 	"github.com/goreleaser/goreleaser/v2/internal/git"
+	"github.com/goreleaser/goreleaser/v2/internal/testctx"
 	"github.com/goreleaser/goreleaser/v2/internal/testlib"
 	"github.com/stretchr/testify/require"
 )
 
 func TestNotARepo(t *testing.T) {
 	testlib.Mktmp(t)
-	_, err := git.ExtractRepoFromConfig(t.Context())
+	_, err := git.ExtractRepoFromConfig(testctx.Wrap(t.Context()))
 	require.EqualError(t, err, `current folder is not a git repository`)
 }
 
 func TestNoRemote(t *testing.T) {
 	testlib.Mktmp(t)
 	testlib.GitInit(t)
-	_, err := git.ExtractRepoFromConfig(t.Context())
+	_, err := git.ExtractRepoFromConfig(testctx.Wrap(t.Context()))
 	require.EqualError(t, err, `no remote configured to list refs from`)
 }
 
 func TestRelativeRemote(t *testing.T) {
-	ctx := t.Context()
+	ctx := testctx.Wrap(t.Context())
 	testlib.Mktmp(t)
 	testlib.GitInit(t)
 	testlib.GitCommit(t, "first")
@@ -46,13 +47,13 @@ func TestRepoName(t *testing.T) {
 	testlib.Mktmp(t)
 	testlib.GitInit(t)
 	testlib.GitRemoteAdd(t, "git@github.com:goreleaser/goreleaser.git")
-	repo, err := git.ExtractRepoFromConfig(t.Context())
+	repo, err := git.ExtractRepoFromConfig(testctx.Wrap(t.Context()))
 	require.NoError(t, err)
 	require.Equal(t, "goreleaser/goreleaser", repo.String())
 }
 
 func TestRepoNameWithDifferentRemote(t *testing.T) {
-	ctx := t.Context()
+	ctx := testctx.Wrap(t.Context())
 	testlib.Mktmp(t)
 	testlib.GitInit(t)
 	testlib.GitCommit(t, "first")
@@ -75,6 +76,9 @@ func TestExtractRepoFromURL(t *testing.T) {
 		"https://something.with.port:8080/goreleaser/goreleaser.git",
 		"https://github.enterprise.com/goreleaser/goreleaser.git",
 		"https://gitlab-ci-token:SOME_TOKEN@gitlab.yourcompany.com/goreleaser/goreleaser.git",
+		"https://github.com/goreleaser/goreleaser/",
+		"https://github.com/goreleaser/goreleaser.git/",
+		"git@github.com:goreleaser/goreleaser/",
 	} {
 		t.Run(url, func(t *testing.T) {
 			repo, err := git.ExtractRepoFromURL(url)
@@ -89,6 +93,7 @@ func TestExtractRepoFromURL(t *testing.T) {
 	for _, url := range []string{
 		"git@custom:group/nested/goreleaser/goreleaser.git",
 		"https://gitlab.mycompany.com/group/nested/goreleaser/goreleaser.git",
+		"https://gitlab.mycompany.com/group/nested/goreleaser/goreleaser/",
 		"https://gitlab-ci-token:SOME_TOKEN@gitlab.yourcompany.com/group/nested/goreleaser/goreleaser.git",
 	} {
 		t.Run(url, func(t *testing.T) {

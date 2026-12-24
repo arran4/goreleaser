@@ -2,6 +2,7 @@ package cask
 
 import (
 	_ "embed"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -11,6 +12,7 @@ import (
 	"github.com/goreleaser/goreleaser/v2/internal/artifact"
 	"github.com/goreleaser/goreleaser/v2/internal/client"
 	"github.com/goreleaser/goreleaser/v2/internal/golden"
+	"github.com/goreleaser/goreleaser/v2/internal/pipe/metadata"
 	"github.com/goreleaser/goreleaser/v2/internal/skips"
 	"github.com/goreleaser/goreleaser/v2/internal/testctx"
 	"github.com/goreleaser/goreleaser/v2/internal/testlib"
@@ -213,6 +215,108 @@ func TestFullCaskMacOSOnly(t *testing.T) {
 	golden.RequireEqualRb(t, []byte(cask))
 }
 
+// https://github.com/goreleaser/goreleaser/issues/7217
+// When builds.ignore leaves a single arch per OS, the cask must declare
+// `depends_on arch:` and keep the stanzas flat: brew's readall (os=all,
+// arch=all) rejects on_arm/on_intel-only casks with "Missing URL" / "Missing
+// Linux stanzas" otherwise.
+func TestCaskSingleArchPerOS(t *testing.T) {
+	t.Run("arm64-mac-amd64-linux", func(t *testing.T) {
+		requireCaskSingleArchPerOS(t, "arm64", "amd64")
+	})
+	t.Run("amd64-mac-arm64-linux", func(t *testing.T) {
+		requireCaskSingleArchPerOS(t, "amd64", "arm64")
+	})
+}
+
+func requireCaskSingleArchPerOS(t *testing.T, macArch, linuxArch string) {
+	t.Helper()
+	ctx := testctx.WrapWithCfg(t.Context(), config.Project{
+		ProjectName: "test",
+	}, testctx.WithVersion("1.0.0"), testctx.WithCurrentTag("v1.0.0"))
+	folder := t.TempDir()
+	for name, target := range map[string][2]string{
+		"test_1.0.0_darwin_" + macArch + ".tar.gz":  {"darwin", macArch},
+		"test_1.0.0_linux_" + linuxArch + ".tar.gz": {"linux", linuxArch},
+	} {
+		path := filepath.Join(folder, name)
+		f, err := os.Create(path)
+		require.NoError(t, err)
+		require.NoError(t, f.Close())
+		ctx.Artifacts.Add(&artifact.Artifact{
+			Name:   name,
+			Path:   path,
+			Goos:   target[0],
+			Goarch: target[1],
+			Type:   artifact.UploadableArchive,
+			Extra: map[string]any{
+				artifact.ExtraID:       "test",
+				artifact.ExtraFormat:   "tar.gz",
+				artifact.ExtraBinaries: []string{"test"},
+			},
+		})
+	}
+
+	data, err := dataFor(ctx, config.HomebrewCask{Name: "test"}, client.NewMock(), ctx.Artifacts.List())
+	require.NoError(t, err)
+	require.Equal(t, macArch, data.SingleMacOSArch)
+	require.Equal(t, linuxArch, data.SingleLinuxArch)
+
+	cask, err := doBuildCask(ctx, data)
+	require.NoError(t, err)
+
+	golden.RequireEqualRb(t, []byte(cask))
+	rubyArch := map[string]string{"amd64": "x86_64", "arm64": "arm64"}
+	require.Contains(t, cask, "  depends_on arch: :"+rubyArch[linuxArch]+"\n")
+	require.NotContains(t, cask, "on_intel do")
+	if macArch == "arm64" {
+		require.Contains(t, cask, "  depends_on arch: :arm64\n")
+		require.NotContains(t, cask, "on_arm do")
+	}
+}
+
+// https://github.com/goreleaser/goreleaser/issues/7217
+// An amd64-only macOS cask keeps the Rosetta compatibility caveats, gets its
+// stanzas flat, and the cask is declared macOS-only so Linux contexts are not
+// audited by brew.
+func TestCaskAmd64OnlyMacOSKeepsCaveats(t *testing.T) {
+	ctx := testctx.WrapWithCfg(t.Context(), config.Project{
+		ProjectName: "test",
+	}, testctx.WithVersion("1.0.0"), testctx.WithCurrentTag("v1.0.0"))
+	folder := t.TempDir()
+	path := filepath.Join(folder, "test_1.0.0_darwin_amd64.tar.gz")
+	f, err := os.Create(path)
+	require.NoError(t, err)
+	require.NoError(t, f.Close())
+	ctx.Artifacts.Add(&artifact.Artifact{
+		Name:   "test_1.0.0_darwin_amd64.tar.gz",
+		Path:   path,
+		Goos:   "darwin",
+		Goarch: "amd64",
+		Type:   artifact.UploadableArchive,
+		Extra: map[string]any{
+			artifact.ExtraID:       "test",
+			artifact.ExtraFormat:   "tar.gz",
+			artifact.ExtraBinaries: []string{"test"},
+		},
+	})
+
+	data, err := dataFor(ctx, config.HomebrewCask{Name: "test"}, client.NewMock(), ctx.Artifacts.List())
+	require.NoError(t, err)
+	require.True(t, data.HasOnlyAmd64MacOsPkg)
+	require.Equal(t, "amd64", data.SingleMacOSArch)
+	require.Empty(t, data.LinuxPackages)
+
+	cask, err := doBuildCask(ctx, data)
+	require.NoError(t, err)
+
+	golden.RequireEqualRb(t, []byte(cask))
+	require.Contains(t, cask, "  depends_on :macos\n")
+	require.Contains(t, cask, "def caveats")
+	require.NotContains(t, cask, "on_intel do")
+	require.NotContains(t, cask, "depends_on arch: :x86_64")
+}
+
 func TestCaskDescriptionEscapesRubyString(t *testing.T) {
 	for name, tt := range map[string]struct {
 		description string
@@ -227,6 +331,12 @@ func TestCaskDescriptionEscapesRubyString(t *testing.T) {
 		},
 		"interpolation": {
 			description: `Say "#{hello}"`,
+		},
+		"variables": {
+			description: `Shows #$PATH, #@user and #@@count`,
+		},
+		"trailing variable sigil": {
+			description: `Ends with #$`,
 		},
 		"complex": {
 			description: "It's \"quoted\" \\ path #{value}\nnext line",
@@ -270,15 +380,65 @@ func TestCaskSimple(t *testing.T) {
 	require.NotContains(t, cask, "def caveats")
 }
 
+func TestCaskDependenciesOrder(t *testing.T) {
+	ctx := testctx.WrapWithCfg(t.Context(), config.Project{})
+	data, err := dataFor(ctx, config.HomebrewCask{
+		Name: "test",
+		Dependencies: []config.HomebrewCaskDependency{
+			{Formula: "kubernetes-cli"},
+			{Cask: "zotero"},
+			{Formula: "Azure/kubelogin/kubelogin"},
+			{Cask: "Example/tap/app"},
+			{Formula: "aws-iam-authenticator"},
+			{Cask: "alacritty"},
+		},
+	}, client.NewMock(), nil)
+	require.NoError(t, err)
+	require.Equal(t, []config.HomebrewCaskDependency{
+		{Cask: "alacritty"},
+		{Formula: "aws-iam-authenticator"},
+		{Formula: "Azure/kubelogin/kubelogin"},
+		{Cask: "Example/tap/app"},
+		{Formula: "kubernetes-cli"},
+		{Cask: "zotero"},
+	}, data.Dependencies)
+
+	cask, err := doBuildCask(ctx, data)
+	require.NoError(t, err)
+	require.Contains(t, cask, `  depends_on cask: [
+      "alacritty",
+      "Example/tap/app",
+      "zotero",
+    ],
+    formula: [
+      "aws-iam-authenticator",
+      "Azure/kubelogin/kubelogin",
+      "kubernetes-cli",
+    ]
+`)
+}
+
 func TestCaskCaveatsWithShellMetacharacters(t *testing.T) {
 	data := defaultTemplateData
 	data.Caveats = "To enable shell integration, add to your shell rc file:\n\n  eval \"$(mytool init zsh)\"   # for zsh\n  eval \"$(mytool init bash)\"  # for bash\n\nRun 'mytool tutorial' to get started!"
 	cask, err := doBuildCask(testctx.WrapWithCfg(t.Context(), config.Project{}), data)
 	require.NoError(t, err)
-	require.Contains(t, cask, "caveats <<~EOS")
+	require.Contains(t, cask, "caveats <<~'EOS'")
 	require.Contains(t, cask, `eval "$(mytool init zsh)"`)
 	require.Contains(t, cask, `eval "$(mytool init bash)"`)
 	require.Contains(t, cask, "EOS")
+}
+
+// TestCaskCaveatsAreLiteral keeps a caveat that looks like Ruby interpolation
+// from being evaluated when Homebrew loads the cask: a single-quoted heredoc
+// is not interpolated.
+func TestCaskCaveatsAreLiteral(t *testing.T) {
+	data := defaultTemplateData
+	data.Caveats = "Run #$HOME, #{hello} and #@ivar"
+	cask, err := doBuildCask(testctx.WrapWithCfg(t.Context(), config.Project{}), data)
+	require.NoError(t, err)
+	require.Contains(t, cask, "caveats <<~'EOS'")
+	require.Contains(t, cask, "Run #$HOME, #{hello} and #@ivar")
 }
 
 func TestSplit(t *testing.T) {
@@ -288,6 +448,53 @@ func TestSplit(t *testing.T) {
 	require.Equal(t, []string{}, parts)
 	parts = split("\n  ")
 	require.Equal(t, []string{}, parts)
+}
+
+func TestFlightString(t *testing.T) {
+	t.Run("steps", func(t *testing.T) {
+		require.Equal(
+			t,
+			"preflight_steps do\n    run \"/usr/bin/true\"\n  end",
+			flightString("preflight", `run "/usr/bin/true"`, ""),
+		)
+	})
+	t.Run("legacy", func(t *testing.T) {
+		require.Equal(
+			t,
+			"preflight do\n    system_command \"/usr/bin/true\"\n  end",
+			flightString("preflight", "", `system_command "/usr/bin/true"`),
+		)
+	})
+	t.Run("steps win over legacy", func(t *testing.T) {
+		require.Equal(
+			t,
+			"preflight_steps do\n    run \"/usr/bin/true\"\n  end",
+			flightString("preflight", `run "/usr/bin/true"`, `system_command "/usr/bin/true"`),
+		)
+	})
+	t.Run("blank steps keep legacy", func(t *testing.T) {
+		require.Equal(
+			t,
+			"preflight do\n    system_command \"/usr/bin/true\"\n  end",
+			flightString("preflight", "  \n ", `system_command "/usr/bin/true"`),
+		)
+	})
+	t.Run("empty", func(t *testing.T) {
+		require.Empty(t, flightString("preflight", "", ""))
+	})
+}
+
+func TestZapString(t *testing.T) {
+	t.Run("empty", func(t *testing.T) {
+		require.Equal(t, "zap :not_required", zapString(config.HomebrewCaskUninstall{}))
+	})
+	t.Run("directives", func(t *testing.T) {
+		require.Equal(
+			t,
+			"zap trash: [\n      \"~/.foo\",\n    ]\n",
+			zapString(config.HomebrewCaskUninstall{Trash: []string{"~/.foo"}}),
+		)
+	})
 }
 
 func TestCompileManpagesBrokenGlob(t *testing.T) {
@@ -555,6 +762,39 @@ func TestFullPipe(t *testing.T) {
 				}
 			},
 		},
+		"hooks_steps": {
+			prepare: func(ctx *context.Context) {
+				ctx.Config.Casks[0].Repository.Owner = "test"
+				ctx.Config.Casks[0].Repository.Name = "test"
+				ctx.Config.Casks[0].Homepage = "https://github.com/goreleaser"
+				ctx.Config.Casks[0].Hooks = config.HomebrewCaskHooks{
+					Pre: config.HomebrewCaskHook{
+						InstallSteps: "mkdir_p \"{{ .StagedPath }}/etc\"\n" +
+							`write_file "{{ .StagedPath }}/v", "{{ "{{version}}" }}"`,
+						UninstallSteps: `remove "{{ .AppDir }}/{{ .ProjectName }}.app"`,
+					},
+					Post: config.HomebrewCaskHook{
+						InstallSteps: "on_macos do\n" +
+							`  run "/usr/bin/xattr", args: ["-dr", "com.apple.quarantine", "{{ .StagedPath }}/{{ .ProjectName }}"]` +
+							"\nend",
+						UninstallSteps: `remove "~/.config/{{ .ProjectName }}", recursive: true`,
+					},
+				}
+			},
+		},
+		"hooks_steps_win_over_deprecated": {
+			prepare: func(ctx *context.Context) {
+				ctx.Config.Casks[0].Repository.Owner = "test"
+				ctx.Config.Casks[0].Repository.Name = "test"
+				ctx.Config.Casks[0].Homepage = "https://github.com/goreleaser"
+				ctx.Config.Casks[0].Hooks = config.HomebrewCaskHooks{
+					Post: config.HomebrewCaskHook{
+						Install:      `system_command "/usr/bin/true"`,
+						InstallSteps: `run "/usr/bin/true"`,
+					},
+				}
+			},
+		},
 		"generate_completions": {
 			prepare: func(ctx *context.Context) {
 				ctx.TokenType = context.TokenTypeGitHub
@@ -812,6 +1052,68 @@ func TestRunPipeNameTemplate(t *testing.T) {
 	distBts, err := os.ReadFile(distFile)
 	require.NoError(t, err)
 	require.Equal(t, client.Content, string(distBts))
+}
+
+func TestArtifactsJSONPreservesPrivateKeyTemplate(t *testing.T) {
+	const privateKey = "inline-private-key"
+	const keyTemplate = "{{ .Env.PRIVATE_KEY }}"
+	const gitURL = "ssh://git@example.invalid/homebrew-tap.git"
+
+	dist := t.TempDir()
+	ctx := testctx.WrapWithCfg(t.Context(), config.Project{
+		Dist:        dist,
+		ProjectName: "foo",
+		Casks: []config.HomebrewCask{{
+			Name:     "foo",
+			Binaries: []string{"foo"},
+			Repository: config.RepoRef{
+				Owner: "example",
+				Name:  "homebrew-tap",
+				Git: config.GitRepoRef{
+					URL:        gitURL,
+					PrivateKey: keyTemplate,
+				},
+			},
+		}},
+	}, testctx.WithVersion("1.0.1"), testctx.WithCurrentTag("v1.0.1"),
+		testctx.WithEnv(map[string]string{"PRIVATE_KEY": privateKey}))
+
+	path := filepath.Join(dist, "foo.tar.gz")
+	require.NoError(t, os.WriteFile(path, []byte("archive"), 0o600))
+	ctx.Artifacts.Add(&artifact.Artifact{
+		Name:   "foo.tar.gz",
+		Path:   path,
+		Goos:   "darwin",
+		Goarch: "amd64",
+		Type:   artifact.UploadableArchive,
+		Extra: map[string]any{
+			artifact.ExtraFormat:   "tar.gz",
+			artifact.ExtraBinaries: []string{"foo"},
+		},
+	})
+
+	require.NoError(t, runAll(ctx, client.NewMock()))
+	casks := ctx.Artifacts.Filter(artifact.ByType(artifact.BrewCask)).List()
+	require.Len(t, casks, 1)
+	require.Equal(t, keyTemplate, artifact.MustExtra[config.HomebrewCask](*casks[0], brewConfigExtra).Repository.Git.PrivateKey)
+
+	require.NoError(t, metadata.ArtifactsPipe{}.Run(ctx))
+	data, err := os.ReadFile(filepath.Join(dist, "artifacts.json"))
+	require.NoError(t, err)
+	require.NotContains(t, string(data), privateKey)
+
+	var artifacts []artifact.Artifact
+	require.NoError(t, json.Unmarshal(data, &artifacts))
+	for _, a := range artifacts {
+		if a.Type == artifact.BrewCask {
+			brew := artifact.MustExtra[config.HomebrewCask](a, brewConfigExtra)
+			require.Equal(t, "foo", brew.Name)
+			require.Equal(t, gitURL, brew.Repository.Git.URL)
+			require.Equal(t, keyTemplate, brew.Repository.Git.PrivateKey)
+			return
+		}
+	}
+	t.Fatal("cask artifact missing from artifacts.json")
 }
 
 func TestRunPipeUsesNormalizedTokenForFilenames(t *testing.T) {
@@ -1456,6 +1758,16 @@ func TestDefaultDeprecated(t *testing.T) {
 				URL: config.HomebrewCaskURL{
 					Verified: "github.com/foo/bar",
 				},
+				Hooks: config.HomebrewCaskHooks{
+					Pre: config.HomebrewCaskHook{
+						Install:   `system_command "/usr/bin/true"`,
+						Uninstall: `system_command "/usr/bin/true"`,
+					},
+					Post: config.HomebrewCaskHook{
+						Install:   `system_command "/usr/bin/true"`,
+						Uninstall: `system_command "/usr/bin/true"`,
+					},
+				},
 			},
 		},
 	}, testctx.GitHubTokenType)
@@ -1465,6 +1777,10 @@ func TestDefaultDeprecated(t *testing.T) {
 	require.Equal(t, []string{"bin"}, ctx.Config.Casks[0].Binaries)
 	require.Equal(t, []string{"man"}, ctx.Config.Casks[0].Manpages)
 	require.Contains(t, ctx.NotifiedDeprecations, "homebrew_casks.url.verified")
+	require.Contains(t, ctx.NotifiedDeprecations, "homebrew_casks.hooks.pre.install")
+	require.Contains(t, ctx.NotifiedDeprecations, "homebrew_casks.hooks.pre.uninstall")
+	require.Contains(t, ctx.NotifiedDeprecations, "homebrew_casks.hooks.post.install")
+	require.Contains(t, ctx.NotifiedDeprecations, "homebrew_casks.hooks.post.uninstall")
 }
 
 func TestGHFolder(t *testing.T) {
@@ -1726,7 +2042,8 @@ func TestRunPipeUniversalArchiveWithLinuxBinary(t *testing.T) {
 	macos, linux, ok := strings.Cut(content, "  on_linux do\n")
 	require.True(t, ok, content)
 	require.Contains(t, macos, "    binary \"foo\"\n")
-	require.Contains(t, linux, "      binary \"foo_linux_amd64\", target: \"foo\"\n")
+	require.Contains(t, linux, "  depends_on arch: :x86_64\n")
+	require.Contains(t, linux, "    binary \"foo_linux_amd64\", target: \"foo\"\n")
 }
 
 func TestRunPipeUniversalBinaryNotReplacing(t *testing.T) {

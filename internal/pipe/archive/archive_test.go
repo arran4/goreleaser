@@ -3,6 +3,7 @@ package archive
 import (
 	"archive/tar"
 	"archive/zip"
+	"bytes"
 	"compress/gzip"
 	"fmt"
 	"io"
@@ -20,11 +21,91 @@ import (
 	"github.com/goreleaser/goreleaser/v2/pkg/archive"
 	"github.com/goreleaser/goreleaser/v2/pkg/config"
 	"github.com/goreleaser/goreleaser/v2/pkg/context"
+	"github.com/klauspost/compress/zstd"
 	"github.com/stretchr/testify/require"
 )
 
 func TestDescription(t *testing.T) {
 	require.NotEmpty(t, Pipe{}.String())
+}
+
+func TestRunPipeZstd(t *testing.T) {
+	data, err := os.ReadFile("archive.go")
+	require.NoError(t, err)
+	data = bytes.Repeat(data, 64)
+	testlib.Mktmp(t)
+	source := "binary"
+	require.NoError(t, os.WriteFile(source, data, 0o755))
+
+	for _, tc := range []struct {
+		name     string
+		format   string
+		meta     bool
+		override bool
+	}{
+		{name: "binary", format: "tar.zst"},
+		{name: "format override alias", format: "tzst", override: true},
+		{name: "meta", format: "tar.zst", meta: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			window := 10
+			cfg := config.Archive{
+				ID:           "zstd",
+				NameTemplate: "test",
+				Formats:      []string{tc.format},
+				Files:        []config.File{{Source: "no-matching-files*"}},
+				Meta:         tc.meta,
+				Zstd:         config.Zstd{Level: "best", WindowSize: &window},
+			}
+			if tc.meta {
+				cfg.Files = []config.File{{Source: source, Destination: "binary"}}
+			}
+			if tc.override {
+				cfg.Formats = []string{"zip"}
+				cfg.FormatOverrides = []config.FormatOverride{
+					{Goos: "linux", Formats: []string{tc.format}},
+				}
+			}
+			ctx := testctx.WrapWithCfg(t.Context(), config.Project{
+				Dist:     t.TempDir(),
+				Archives: []config.Archive{cfg},
+			})
+			if !tc.meta {
+				ctx.Artifacts.Add(&artifact.Artifact{
+					Name:   "binary",
+					Path:   source,
+					Type:   artifact.Binary,
+					Goos:   "linux",
+					Goarch: "amd64",
+				})
+			}
+			require.NoError(t, Pipe{}.Default(ctx))
+			require.NoError(t, Pipe{}.Run(ctx))
+			archives := ctx.Artifacts.Filter(artifact.ByType(artifact.UploadableArchive)).List()
+			require.Len(t, archives, 1)
+			require.Equal(t, "test."+tc.format, archives[0].Name)
+			compressed, err := os.ReadFile(archives[0].Path)
+			require.NoError(t, err)
+			var frame zstd.Header
+			require.NoError(t, frame.Decode(compressed))
+			require.Equal(t, uint64(1<<window), frame.WindowSize)
+
+			decoder, err := zstd.NewReader(nil)
+			require.NoError(t, err)
+			defer decoder.Close()
+			uncompressed, err := decoder.DecodeAll(compressed, nil)
+			require.NoError(t, err)
+			reader := tar.NewReader(bytes.NewReader(uncompressed))
+			header, err := reader.Next()
+			require.NoError(t, err)
+			require.Equal(t, "binary", header.Name)
+			actual, err := io.ReadAll(reader)
+			require.NoError(t, err)
+			require.Equal(t, data, actual)
+			_, err = reader.Next()
+			require.ErrorIs(t, err, io.EOF)
+		})
+	}
 }
 
 func createFakeBinary(t *testing.T, dist, arch, bin string) {
@@ -364,6 +445,53 @@ func TestRunPipeDifferentBinaryCount(t *testing.T) {
 		t.Parallel()
 		require.NoError(t, Pipe{}.Run(setup(t, true)))
 	})
+}
+
+func TestRunPipeBinaryOrder(t *testing.T) {
+	for _, format := range []string{"tar.gz", "zip"} {
+		t.Run(format, func(t *testing.T) {
+			dist := filepath.Join(t.TempDir(), "dist")
+			require.NoError(t, os.Mkdir(dist, 0o755))
+			ctx := testctx.WrapWithCfg(t.Context(), config.Project{
+				Dist:        dist,
+				ProjectName: "foobar",
+				Archives: []config.Archive{
+					{
+						ID:           "myid",
+						Formats:      []string{format},
+						NameTemplate: defaultNameTemplate,
+					},
+				},
+			})
+			// Built in the reverse of name order: a GUI and a CLI build with the
+			// same file name, kept in their own directories.
+			for _, bin := range []string{"z-gui/tool.exe", "a-cli/tool.exe"} {
+				createFakeBinary(t, dist, "windowsamd64", bin)
+				ctx.Artifacts.Add(&artifact.Artifact{
+					Goos:   "windows",
+					Goarch: "amd64",
+					Name:   bin,
+					Path:   filepath.Join(dist, "windowsamd64", bin),
+					Type:   artifact.Binary,
+					Extra: map[string]any{
+						artifact.ExtraBinary: bin,
+						artifact.ExtraID:     "default",
+					},
+				})
+			}
+			ctx.Version = "0.0.1"
+			ctx.Git.CurrentTag = "v0.0.1"
+			require.NoError(t, Pipe{}.Run(ctx))
+
+			archives := ctx.Artifacts.Filter(artifact.ByType(artifact.UploadableArchive)).List()
+			require.Len(t, archives, 1)
+			// The archive entries are sorted, so the archive is the same on every run.
+			require.Equal(t, []string{"a-cli/tool.exe", "z-gui/tool.exe"}, testlib.LsArchive(t, archives[0].Path, format))
+			// The binaries list keeps the artifact order: Scoop takes it in order
+			// for its shims, so reordering it would change which tool.exe "tool" runs.
+			require.Equal(t, []string{"z-gui/tool.exe", "a-cli/tool.exe"}, artifact.MustExtra[[]string](*archives[0], artifact.ExtraBinaries))
+		})
+	}
 }
 
 func TestRunPipeBuildsInfoMTime(t *testing.T) {
@@ -720,6 +848,62 @@ func TestRunPipeBinary(t *testing.T) {
 	testlib.RequireNoExtraField(t, windows2, artifact.ExtraReplaces)
 }
 
+func TestRunPipeBinaryInSubdirectory(t *testing.T) {
+	t.Parallel()
+	dist := t.TempDir()
+	for _, bin := range []string{"bin/mybin", "bin/mybin.exe"} {
+		path := filepath.Join(dist, "build", bin)
+		require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
+		require.NoError(t, os.WriteFile(path, []byte("binary"), 0o755))
+	}
+	ctx := testctx.WrapWithCfg(t.Context(),
+		config.Project{
+			Dist: dist,
+			Archives: []config.Archive{
+				{
+					Formats:      []string{"binary"},
+					NameTemplate: defaultBinaryNameTemplate,
+				},
+			},
+		},
+		testctx.WithVersion("0.0.1"),
+		testctx.WithCurrentTag("v0.0.1"))
+
+	// a build with "binary: bin/mybin"
+	ctx.Artifacts.Add(&artifact.Artifact{
+		Goos:   "linux",
+		Goarch: "amd64",
+		Name:   "bin/mybin",
+		Path:   filepath.Join(dist, "build", "bin", "mybin"),
+		Type:   artifact.Binary,
+		Extra: map[string]any{
+			artifact.ExtraBinary: "mybin",
+			artifact.ExtraID:     "default",
+		},
+	})
+	ctx.Artifacts.Add(&artifact.Artifact{
+		Goos:   "windows",
+		Goarch: "amd64",
+		Name:   "bin/mybin.exe",
+		Path:   filepath.Join(dist, "build", "bin", "mybin.exe"),
+		Type:   artifact.Binary,
+		Extra: map[string]any{
+			artifact.ExtraBinary: "mybin",
+			artifact.ExtraExt:    ".exe",
+			artifact.ExtraID:     "default",
+		},
+	})
+
+	require.NoError(t, Pipe{}.Run(ctx))
+	binaries := ctx.Artifacts.Filter(artifact.ByType(artifact.UploadableBinary))
+	linux := binaries.Filter(artifact.ByGoos("linux")).List()[0]
+	require.Equal(t, "mybin_0.0.1_linux_amd64", linux.Name)
+	require.Equal(t, "mybin", artifact.MustExtra[string](*linux, artifact.ExtraBinary))
+	windows := binaries.Filter(artifact.ByGoos("windows")).List()[0]
+	require.Equal(t, "mybin_0.0.1_windows_amd64.exe", windows.Name)
+	require.Equal(t, "mybin.exe", artifact.MustExtra[string](*windows, artifact.ExtraBinary))
+}
+
 func TestRunPipeDistRemoved(t *testing.T) {
 	ctx := testctx.WrapWithCfg(t.Context(),
 		config.Project{
@@ -1010,6 +1194,43 @@ func TestDefault(t *testing.T) {
 	require.Equal(t, "tar.gz", ctx.Config.Archives[0].Formats[0])
 	require.NotEmpty(t, ctx.Config.Archives[0].Files)
 	require.Equal(t, fs.FileMode(0o755), ctx.Config.Archives[0].BuildsInfo.Mode)
+	require.Empty(t, ctx.Config.Archives[0].Zstd)
+}
+
+func TestRunPipeZstdInvalid(t *testing.T) {
+	for _, format := range []string{"tar.zst", "tzst", "zip"} {
+		t.Run(format, func(t *testing.T) {
+			cfg := config.Archive{
+				ID:           "test",
+				NameTemplate: "test",
+				Formats:      []string{format},
+				Files:        []config.File{{Source: "no-matching-files*"}},
+				Zstd:         config.Zstd{Level: "invalid"},
+			}
+			ctx := testctx.WrapWithCfg(t.Context(), config.Project{
+				Dist:     t.TempDir(),
+				Archives: []config.Archive{cfg},
+			})
+			ctx.Artifacts.Add(&artifact.Artifact{
+				Name:   "binary",
+				Path:   "archive.go",
+				Type:   artifact.Binary,
+				Goos:   "linux",
+				Goarch: "amd64",
+			})
+			require.NoError(t, Pipe{}.Default(ctx))
+			require.Equal(t, cfg.Zstd, ctx.Config.Archives[0].Zstd)
+			err := Pipe{}.Run(ctx)
+			archives := ctx.Artifacts.Filter(artifact.ByType(artifact.UploadableArchive)).List()
+			if format != "zip" {
+				require.EqualError(t, err, `invalid zstd level "invalid": must be fastest, default, better, or best`)
+				require.Empty(t, archives)
+				return
+			}
+			require.NoError(t, err)
+			require.Len(t, archives, 1)
+		})
+	}
 }
 
 func TestDefaultSet(t *testing.T) {
@@ -1246,7 +1467,7 @@ func TestDuplicateFilesInsideArchive(t *testing.T) {
 	ff, err := os.CreateTemp(folder, "")
 	require.NoError(t, err)
 	require.NoError(t, ff.Close())
-	a, err := archive.New(f, "tar.gz")
+	a, err := archive.New(f, "tar.gz", config.Archive{})
 	require.NoError(t, err)
 	a = NewEnhancedArchive(a, "")
 	t.Cleanup(func() {

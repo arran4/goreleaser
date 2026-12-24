@@ -14,7 +14,7 @@ import (
 	"time"
 
 	"github.com/caarlos0/log"
-	"github.com/google/go-github/v91/github"
+	"github.com/google/go-github/v93/github"
 	"github.com/goreleaser/goreleaser/v2/internal/artifact"
 	"github.com/goreleaser/goreleaser/v2/internal/changelog"
 	"github.com/goreleaser/goreleaser/v2/internal/retryx"
@@ -39,7 +39,8 @@ var (
 )
 
 type githubClient struct {
-	client *github.Client
+	client    *github.Client
+	anonymous bool
 }
 
 // githubDo wraps a go-github SDK call with retry logic.
@@ -103,6 +104,10 @@ func newGitHub(ctx *context.Context, token string) (*githubClient, error) {
 	}
 	transport.Proxy = http.ProxyFromEnvironment
 	httpClient.Transport.(*oauth2.Transport).Base = transport
+	if token == "" {
+		// An empty bearer header gets 401 where an anonymous request works.
+		httpClient.Transport = transport
+	}
 
 	baseURL, err := tmpl.New(ctx).Apply(ctx.Config.GitHubURLs.API)
 	if err != nil {
@@ -128,7 +133,7 @@ func newGitHub(ctx *context.Context, token string) (*githubClient, error) {
 	if err != nil {
 		return &githubClient{}, err
 	}
-	return &githubClient{client: client}, nil
+	return &githubClient{client: client, anonymous: token == ""}, nil
 }
 
 func (c *githubClient) checkRateLimit(ctx *context.Context) {
@@ -148,6 +153,10 @@ func (c *githubClient) rateLimitChecker(
 		return
 	}
 	rate := which(limits)
+	if c.anonymous && rate.Limit > 0 {
+		// anonymous requests get 60 per hour, which never exceeds the target
+		target = min(target, rate.Limit/10)
+	}
 	if rate.Remaining > target {
 		return
 	}
@@ -189,14 +198,15 @@ func (c *githubClient) Changelog(ctx *context.Context, repo Repo, prev, current 
 			return nil, err
 		}
 		for _, commit := range result.Commits {
-			var authors []Author
-			if author := commit.GetAuthor(); author != nil {
-				authors = append(authors, Author{
-					Name:     author.GetName(),
-					Email:    author.GetEmail(),
-					Username: author.GetLogin(),
-				})
-			}
+			// commit.Author is the linked GitHub account, which only has
+			// the login (and is nil if the email isn't linked to any
+			// account), so the name and email come from the git commit.
+			gitAuthor := commit.GetCommit().GetAuthor()
+			authors := []Author{{
+				Name:     gitAuthor.GetName(),
+				Email:    gitAuthor.GetEmail(),
+				Username: commit.GetAuthor().GetLogin(),
+			}}
 			coauthors := changelog.ExtractCoAuthors(commit.Commit.GetMessage())
 			authors = append(authors, c.authorsLookup(coauthors)...)
 			log = append(log, fillDeprecated(ChangelogItem{
@@ -852,6 +862,17 @@ func (c *githubClient) Upload(
 				WithField("name", artifact.Name).
 				WithField("release-id", releaseID).
 				Warn("upload failed")
+		}
+		// GitHub answers uploads for a renamed or transferred repository with
+		// a redirect that cannot be followed with a streamed body, which
+		// otherwise surfaces as a bare "307 location <nil>".
+		if _, ok := errors.AsType[*github.RedirectionError](err); ok {
+			err = fmt.Errorf(
+				"%w: the repository %s/%s may have been renamed or transferred, update your git remote or the release.github settings to point to its current location",
+				err,
+				ctx.Config.Release.GitHub.Owner,
+				ctx.Config.Release.GitHub.Name,
+			)
 		}
 		return githubError(err, resp)
 	}, retryx.IsRetriable)

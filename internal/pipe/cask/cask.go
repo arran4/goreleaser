@@ -86,6 +86,18 @@ func (Pipe) Default(ctx *context.Context) error {
 		if brew.URL.Verified != "" {
 			deprecate.Notice(ctx, "homebrew_casks.url.verified")
 		}
+		if brew.Hooks.Pre.Install != "" {
+			deprecate.Notice(ctx, "homebrew_casks.hooks.pre.install")
+		}
+		if brew.Hooks.Pre.Uninstall != "" {
+			deprecate.Notice(ctx, "homebrew_casks.hooks.pre.uninstall")
+		}
+		if brew.Hooks.Post.Install != "" {
+			deprecate.Notice(ctx, "homebrew_casks.hooks.post.install")
+		}
+		if brew.Hooks.Post.Uninstall != "" {
+			deprecate.Notice(ctx, "homebrew_casks.hooks.post.uninstall")
+		}
 		for _, conflict := range brew.Conflicts {
 			if conflict.Formula != "" {
 				deprecate.Notice(ctx, "homebrew_casks.conflicts.formula")
@@ -362,6 +374,7 @@ func doBuildCask(ctx *context.Context, data templateData) (string, error) {
 		},
 		"uninstall":           uninstallString,
 		"zap":                 zapString,
+		"flight":              flightString,
 		"conflicts":           conflictsString,
 		"depends":             dependsString,
 		"generateCompletions": generateCompletionsString,
@@ -377,7 +390,7 @@ func doBuildCask(ctx *context.Context, data templateData) (string, error) {
 		return "", err
 	}
 
-	content, err := tmpl.New(ctx).Apply(out.String())
+	content, err := tmpl.New(ctx).WithExtraFields(caskTokens).Apply(out.String())
 	if err != nil {
 		return "", err
 	}
@@ -420,14 +433,17 @@ func rubyString(ctx *context.Context, v string) (string, error) {
 		"\n", `\n`,
 		"\r", `\r`,
 		"\t", `\t`,
+		// #{expr}, #$global, #@ivar and #@@cvar all interpolate.
+		"#{", `\#{`,
+		"#$", `\#$`,
+		"#@", `\#@`,
 	).Replace(v)
-	v = strings.ReplaceAll(v, "#{", `\#{`)
 	return `"` + v + `"`, nil
 }
 
 func dataFor(ctx *context.Context, cfg config.HomebrewCask, cl client.ReleaseURLTemplater, artifacts []*artifact.Artifact) (templateData, error) {
 	slices.SortFunc(cfg.Dependencies, func(a, b config.HomebrewCaskDependency) int {
-		return cmp.Compare(cmp.Or(a.Cask, a.Formula), cmp.Or(b.Cask, b.Formula))
+		return compareDependencyNames(cmp.Or(a.Cask, a.Formula), cmp.Or(b.Cask, b.Formula))
 	})
 	result := templateData{
 		HomebrewCask: cfg,
@@ -503,6 +519,8 @@ func dataFor(ctx *context.Context, cfg config.HomebrewCask, cl client.ReleaseURL
 	result.HasOnlyAmd64MacOsPkg = len(result.MacOSPackages) == 1 && result.MacOSPackages[0].Arch == "amd64"
 	result.HasOnlyBinaryPkgs = len(formatCounts) == 1 && formatCounts[artifact.UploadableBinary] > 0
 	result.HasMixedPackageTypes = formatCounts[artifact.UploadableArchive] > 0 && formatCounts[artifact.UploadableBinary] > 0
+	result.SingleMacOSArch = singleArch(result.MacOSPackages)
+	result.SingleLinuxArch = singleArch(result.LinuxPackages)
 
 	slices.SortStableFunc(result.LinuxPackages, compareByArch)
 	slices.SortStableFunc(result.MacOSPackages, compareByArch)
@@ -550,6 +568,16 @@ func archStanzaRank(arch string) int {
 	default:
 		return 3
 	}
+}
+
+// singleArch returns the arch of the single, non-universal package in pkgs,
+// or an empty string when there are none, multiple, or only universal ("all")
+// ones.
+func singleArch(pkgs []releasePackage) string {
+	if len(pkgs) != 1 || pkgs[0].Arch == "all" {
+		return ""
+	}
+	return pkgs[0].Arch
 }
 
 func compareByArch(a, b releasePackage) int {

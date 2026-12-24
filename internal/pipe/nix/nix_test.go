@@ -1,13 +1,11 @@
 package nix
 
 import (
-	stdctx "context"
-	"errors"
-	"html/template"
+	"crypto/sha256"
 	"maps"
 	"os"
-	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -17,6 +15,7 @@ import (
 	"github.com/goreleaser/goreleaser/v2/internal/skips"
 	"github.com/goreleaser/goreleaser/v2/internal/testctx"
 	"github.com/goreleaser/goreleaser/v2/internal/testlib"
+	"github.com/goreleaser/goreleaser/v2/internal/tmpl"
 	"github.com/goreleaser/goreleaser/v2/pkg/config"
 	"github.com/stretchr/testify/require"
 )
@@ -39,39 +38,35 @@ func TestSkip(t *testing.T) {
 		}, testctx.Skip(skips.Nix))))
 	})
 	t.Run("nix-all-good", func(t *testing.T) {
-		testlib.CheckPath(t, "nix-hash")
-		testlib.SkipIfWindows(t, "nix doesn't work on windows")
 		require.False(t, New().Skip(testctx.WrapWithCfg(t.Context(), config.Project{
 			Nix: []config.Nix{{}},
 		})))
 	})
 }
 
-const fakeNixHashBin = "fake-nix-hash"
-
 func TestHasher(t *testing.T) {
-	t.Run("hash", func(t *testing.T) {
-		t.Run("fake-nix-hash", func(t *testing.T) {
-			_, err := nixHasher{fakeNixHashBin}.Hash(t.Context(), "any")
-			require.ErrorIs(t, err, exec.ErrNotFound)
-		})
-		t.Run("valid", func(t *testing.T) {
-			testlib.CheckPath(t, "nix-hash")
-			testlib.SkipIfWindows(t, "nix doesn't work on windows")
-			sha, err := realHasher.Hash(t.Context(), "./testdata/file.bin")
-			require.NoError(t, err)
-			require.Equal(t, "1n7yy95h81rziah4ppi64kr6fphwxjiq8cl70fpfrqvr0ml1xbcl", sha)
-		})
+	t.Run("reference vector", func(t *testing.T) {
+		// produced by `nix-hash --type sha256 --flat --base32 testdata/file.bin`.
+		sha, err := realHasher.Hash("./testdata/file.bin")
+		require.NoError(t, err)
+		require.Equal(t, "1n7yy95h81rziah4ppi64kr6fphwxjiq8cl70fpfrqvr0ml1xbcl", sha)
 	})
-	t.Run("available", func(t *testing.T) {
-		t.Run("no-nix-hash", func(t *testing.T) {
-			require.False(t, nixHasher{fakeNixHashBin}.Available())
-		})
-		t.Run("valid", func(t *testing.T) {
-			testlib.CheckPath(t, "nix-hash")
-			testlib.SkipIfWindows(t, "nix doesn't work on windows")
-			require.True(t, realHasher.Available())
-		})
+
+	t.Run("all zeroes", func(t *testing.T) {
+		require.Equal(t, zeroHash, nixBase32(make([]byte, sha256.Size)))
+	})
+
+	// the vectors above only emit 27 of the 32 characters; with this one, a
+	// typo anywhere in the alphabet fails the test.
+	t.Run("full alphabet", func(t *testing.T) {
+		// printf goreleaser > f && nix-hash --type sha256 --flat --base32 f
+		sum := sha256.Sum256([]byte("goreleaser"))
+		require.Equal(t, "19a48kbsv6pr8x1bnbbs61f80wilnc2dcgahb70xbmb73pr0s7sk", nixBase32(sum[:]))
+	})
+
+	t.Run("missing file", func(t *testing.T) {
+		_, err := realHasher.Hash("./testdata/does-not-exist.bin")
+		require.Error(t, err)
 	})
 }
 
@@ -79,7 +74,7 @@ func TestRunPipe(t *testing.T) {
 	for _, tt := range []struct {
 		name                 string
 		expectDefaultErrorIs error
-		expectRunErrorIs     error
+		expectRunError       func(testing.TB, error)
 		expectPublishErrorIs error
 		nix                  config.Nix
 	}{
@@ -199,8 +194,8 @@ func TestRunPipe(t *testing.T) {
 			},
 		},
 		{
-			name:             "bad-main-program-tmpl",
-			expectRunErrorIs: &template.Error{},
+			name:           "bad-main-program-tmpl",
+			expectRunError: testlib.RequireTemplateError,
 			nix: config.Nix{
 				Name:        "foo",
 				MainProgram: "{{ .Nope }}",
@@ -256,8 +251,8 @@ func TestRunPipe(t *testing.T) {
 			},
 		},
 		{
-			name:             "unibin",
-			expectRunErrorIs: ErrMultipleArchivesSamePlatform,
+			name:           "unibin",
+			expectRunError: requireErrorIs(ErrMultipleArchivesSamePlatform),
 			nix: config.Nix{
 				Name:        "unibin",
 				IDs:         []string{"unibin"},
@@ -272,9 +267,14 @@ func TestRunPipe(t *testing.T) {
 		},
 		{
 			name: "no-archives",
-			expectRunErrorIs: errNoArchivesFound{
-				goamd64: "v2",
-				ids:     []string{"nopenopenope"},
+			expectRunError: func(tb testing.TB, err error) {
+				tb.Helper()
+				var notFound errNoArchivesFound
+				require.ErrorAs(tb, err, &notFound)
+				require.Equal(tb, errNoArchivesFound{
+					goamd64: "v2",
+					ids:     []string{"nopenopenope"},
+				}, notFound)
 			},
 			nix: config.Nix{
 				Name:    "no-archives",
@@ -312,8 +312,8 @@ func TestRunPipe(t *testing.T) {
 			},
 		},
 		{
-			name:             "no-repo-name",
-			expectRunErrorIs: errNoRepoName,
+			name:           "no-repo-name",
+			expectRunError: requireErrorIs(errNoRepoName),
 			nix: config.Nix{
 				Name: "doesnotmatter",
 				Repository: config.RepoRef{
@@ -322,8 +322,8 @@ func TestRunPipe(t *testing.T) {
 			},
 		},
 		{
-			name:             "bad-name-tmpl",
-			expectRunErrorIs: &template.Error{},
+			name:           "bad-name-tmpl",
+			expectRunError: testlib.RequireTemplateError,
 			nix: config.Nix{
 				Name: "{{ .Nope }}",
 				Repository: config.RepoRef{
@@ -333,8 +333,8 @@ func TestRunPipe(t *testing.T) {
 			},
 		},
 		{
-			name:             "bad-description-tmpl",
-			expectRunErrorIs: &template.Error{},
+			name:           "bad-description-tmpl",
+			expectRunError: testlib.RequireTemplateError,
 			nix: config.Nix{
 				Description: "{{ .Nope }}",
 				Repository: config.RepoRef{
@@ -344,8 +344,8 @@ func TestRunPipe(t *testing.T) {
 			},
 		},
 		{
-			name:             "bad-homepage-tmpl",
-			expectRunErrorIs: &template.Error{},
+			name:           "bad-homepage-tmpl",
+			expectRunError: testlib.RequireTemplateError,
 			nix: config.Nix{
 				Homepage: "{{ .Nope }}",
 				Repository: config.RepoRef{
@@ -355,8 +355,8 @@ func TestRunPipe(t *testing.T) {
 			},
 		},
 		{
-			name:             "bad-repo-tmpl",
-			expectRunErrorIs: &template.Error{},
+			name:           "bad-repo-tmpl",
+			expectRunError: testlib.RequireTemplateError,
 			nix: config.Nix{
 				Name: "doesnotmatter",
 				Repository: config.RepoRef{
@@ -366,8 +366,8 @@ func TestRunPipe(t *testing.T) {
 			},
 		},
 		{
-			name:             "bad-skip-upload-tmpl",
-			expectRunErrorIs: &template.Error{},
+			name:           "bad-skip-upload-tmpl",
+			expectRunError: testlib.RequireTemplateError,
 			nix: config.Nix{
 				Name:       "doesnotmatter",
 				SkipUpload: "{{ .Nope }}",
@@ -378,8 +378,8 @@ func TestRunPipe(t *testing.T) {
 			},
 		},
 		{
-			name:             "bad-install-tmpl",
-			expectRunErrorIs: &template.Error{},
+			name:           "bad-install-tmpl",
+			expectRunError: testlib.RequireTemplateError,
 			nix: config.Nix{
 				Name:    "foo",
 				Install: `{{.NoInstall}}`,
@@ -390,8 +390,8 @@ func TestRunPipe(t *testing.T) {
 			},
 		},
 		{
-			name:             "bad-post-install-tmpl",
-			expectRunErrorIs: &template.Error{},
+			name:           "bad-post-install-tmpl",
+			expectRunError: testlib.RequireTemplateError,
 			nix: config.Nix{
 				Name:        "foo",
 				PostInstall: `{{.NoPostInstall}}`,
@@ -402,8 +402,8 @@ func TestRunPipe(t *testing.T) {
 			},
 		},
 		{
-			name:             "bad-path-tmpl",
-			expectRunErrorIs: &template.Error{},
+			name:           "bad-path-tmpl",
+			expectRunError: testlib.RequireTemplateError,
 			nix: config.Nix{
 				Name: "foo",
 				Path: `{{.Foo}}/bar/foo.nix`,
@@ -414,8 +414,8 @@ func TestRunPipe(t *testing.T) {
 			},
 		},
 		{
-			name:             "bad-release-url-tmpl",
-			expectRunErrorIs: &template.Error{},
+			name:           "bad-release-url-tmpl",
+			expectRunError: testlib.RequireTemplateError,
 			nix: config.Nix{
 				Name:        "foo",
 				URLTemplate: "{{.BadURL}}",
@@ -565,21 +565,22 @@ func TestRunPipe(t *testing.T) {
 					"foo_linux_arm7.zip":        "sha14",
 					"foo_linux_386.zip":         "sha15",
 					"foo_linux_386.tar.gz":      "sha16",
+					"foo_linux_arm.zip":         "sha17",
+					"foo_linux_arm.tar.gz":      "sha18",
 				},
 			}
 
 			// default
 			if tt.expectDefaultErrorIs != nil {
 				err := bpipe.Default(ctx)
-				require.ErrorAs(t, err, &tt.expectDefaultErrorIs)
+				require.ErrorIs(t, err, tt.expectDefaultErrorIs)
 				return
 			}
 			require.NoError(t, bpipe.Default(ctx))
 
 			// run
-			if tt.expectRunErrorIs != nil {
-				err := bpipe.runAll(ctx, client)
-				require.ErrorAs(t, err, &tt.expectRunErrorIs)
+			if tt.expectRunError != nil {
+				tt.expectRunError(t, bpipe.runAll(ctx, client))
 				return
 			}
 			require.NoError(t, bpipe.runAll(ctx, client))
@@ -590,7 +591,7 @@ func TestRunPipe(t *testing.T) {
 			// publish
 			if tt.expectPublishErrorIs != nil {
 				err := ppipe.publishAll(ctx, client)
-				require.ErrorAs(t, err, &tt.expectPublishErrorIs)
+				require.ErrorIs(t, err, tt.expectPublishErrorIs)
 				return
 			}
 			require.NoError(t, ppipe.publishAll(ctx, client))
@@ -613,18 +614,6 @@ func TestRunPipe(t *testing.T) {
 			}
 		})
 	}
-}
-
-func TestRunSkipNoNix(t *testing.T) {
-	ctx := testctx.WrapWithCfg(t.Context(), config.Project{
-		Nix: []config.Nix{
-			{},
-		},
-	})
-	p := Pipe{}
-	p.hasher = unavailableHasher{}
-	require.NoError(t, p.Default(ctx))
-	testlib.AssertSkipped(t, p.Run(ctx))
 }
 
 func TestRunPipeSomeSkipped(t *testing.T) {
@@ -759,44 +748,128 @@ func TestPublishFormatsContent(t *testing.T) {
 }
 
 func TestPreparePkgEscapesDescription(t *testing.T) {
-	folder := t.TempDir()
-	ctx := testctx.WrapWithCfg(
-		t.Context(),
-		config.Project{
-			Dist:        folder,
-			ProjectName: "foo",
+	for name, tt := range map[string]struct {
+		description string
+		expect      string
+	}{
+		"quotes and interpolation": {
+			description: `Say "hello" from C:\tools and ${system}`,
+			expect:      `description = "Say \"hello\" from C:\\tools and \${system}";`,
 		},
-		testctx.WithVersion("1.2.1"),
-		testctx.WithCurrentTag("v1.2.1"),
-	)
-
-	archiveName := "foo_linux_amd64v1.txz"
-	archivePath := filepath.Join(folder, "dist", archiveName)
-	require.NoError(t, os.MkdirAll(filepath.Dir(archivePath), 0o755))
-	require.NoError(t, os.WriteFile(archivePath, nil, 0o644))
-	ctx.Artifacts.Add(&artifact.Artifact{
-		Name:    archiveName,
-		Path:    archivePath,
-		Goos:    "linux",
-		Goarch:  "amd64",
-		Goamd64: "v1",
-		Type:    artifact.UploadableArchive,
-		Extra: map[string]any{
-			artifact.ExtraID:        "foo",
-			artifact.ExtraFormat:    "txz",
-			artifact.ExtraBinaries:  []string{"foo"},
-			artifact.ExtraWrappedIn: "",
+		// Control characters need escaping because doBuildPkg sanitizes the
+		// rendered derivation line by line, trimming trailing spaces and
+		// dropping carriage returns, which would otherwise silently mangle a
+		// multi-line description.
+		"control characters": {
+			description: "line1\nline2\twith  \r\ntrailing",
+			expect:      `description = "line1\nline2\twith  \r\ntrailing";`,
 		},
-	})
+	} {
+		t.Run(name, func(t *testing.T) {
+			folder := t.TempDir()
+			ctx := testctx.WrapWithCfg(
+				t.Context(),
+				config.Project{
+					Dist:        folder,
+					ProjectName: "foo",
+				},
+				testctx.WithVersion("1.2.1"),
+				testctx.WithCurrentTag("v1.2.1"),
+			)
 
-	content, err := preparePkg(ctx, config.Nix{
-		Name:        "foo",
-		IDs:         []string{"foo"},
-		Goamd64:     "v1",
-		Description: `Say "hello" from C:\tools and ${system}`,
-	}, client.NewMock(), fakeHasher{archiveName: "sha"})
-	require.NoError(t, err)
-	require.Contains(t, content, `description = "Say \"hello\" from C:\\tools and \${system}";`)
+			archiveName := "foo_linux_amd64v1.txz"
+			archivePath := filepath.Join(folder, "dist", archiveName)
+			require.NoError(t, os.MkdirAll(filepath.Dir(archivePath), 0o755))
+			require.NoError(t, os.WriteFile(archivePath, nil, 0o644))
+			ctx.Artifacts.Add(&artifact.Artifact{
+				Name:    archiveName,
+				Path:    archivePath,
+				Goos:    "linux",
+				Goarch:  "amd64",
+				Goamd64: "v1",
+				Type:    artifact.UploadableArchive,
+				Extra: map[string]any{
+					artifact.ExtraID:        "foo",
+					artifact.ExtraFormat:    "txz",
+					artifact.ExtraBinaries:  []string{"foo"},
+					artifact.ExtraWrappedIn: "",
+				},
+			})
+
+			content, err := preparePkg(ctx, config.Nix{
+				Name:        "foo",
+				IDs:         []string{"foo"},
+				Goamd64:     "v1",
+				Description: tt.description,
+			}, client.NewMock(), fakeHasher{archiveName: "sha"})
+			require.NoError(t, err)
+			require.Contains(t, content, tt.expect)
+		})
+	}
+}
+
+// The whole rendered derivation goes through the template engine once more,
+// so a description that renders to text containing `{{` must survive that
+// pass as a literal instead of being evaluated again.
+func TestPreparePkgDescriptionIsTemplatedOnce(t *testing.T) {
+	for name, tt := range map[string]struct {
+		description string
+		expect      string
+	}{
+		"from env": {
+			description: `{{ .Env.DESCRIPTION }}`,
+			expect:      `description = "Render {{example}} templates";`,
+		},
+		"needs escaping too": {
+			description: `Say "hi" from {{ "{{example}}" }}`,
+			expect:      `description = "Say \"hi\" from {{example}}";`,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			folder := t.TempDir()
+			ctx := testctx.WrapWithCfg(
+				t.Context(),
+				config.Project{
+					Dist:        folder,
+					ProjectName: "foo",
+				},
+				testctx.WithEnv(map[string]string{"DESCRIPTION": "Render {{example}} templates"}),
+				testctx.WithVersion("1.2.1"),
+				testctx.WithCurrentTag("v1.2.1"),
+			)
+
+			archiveName := "foo_linux_amd64v1.txz"
+			archivePath := filepath.Join(folder, "dist", archiveName)
+			require.NoError(t, os.MkdirAll(filepath.Dir(archivePath), 0o755))
+			require.NoError(t, os.WriteFile(archivePath, nil, 0o644))
+			ctx.Artifacts.Add(&artifact.Artifact{
+				Name:    archiveName,
+				Path:    archivePath,
+				Goos:    "linux",
+				Goarch:  "amd64",
+				Goamd64: "v1",
+				Type:    artifact.UploadableArchive,
+				Extra: map[string]any{
+					artifact.ExtraID:        "foo",
+					artifact.ExtraFormat:    "txz",
+					artifact.ExtraBinaries:  []string{"foo"},
+					artifact.ExtraWrappedIn: "",
+				},
+			})
+
+			nix := config.Nix{
+				Name:        "foo",
+				IDs:         []string{"foo"},
+				Goamd64:     "v1",
+				Description: tt.description,
+			}
+			require.NoError(t, tmpl.New(ctx).ApplyAll(&nix.Description))
+
+			content, err := preparePkg(ctx, nix, client.NewMock(), fakeHasher{archiveName: "sha"})
+			require.NoError(t, err)
+			require.Contains(t, content, tt.expect)
+		})
+	}
 }
 
 func TestPreparePkgInstallPhaseRunsHooks(t *testing.T) {
@@ -848,15 +921,265 @@ func TestPreparePkgInstallPhaseRunsHooks(t *testing.T) {
   '';`)
 }
 
+func TestPreparePkgBinaryInSubdirectory(t *testing.T) {
+	folder := t.TempDir()
+	ctx := testctx.WrapWithCfg(
+		t.Context(),
+		config.Project{
+			Dist:        folder,
+			ProjectName: "foo",
+		},
+		testctx.WithVersion("1.2.1"),
+		testctx.WithCurrentTag("v1.2.1"),
+	)
+
+	archiveName := "foo_linux_amd64v1.tar.gz"
+	archivePath := filepath.Join(folder, "dist", archiveName)
+	require.NoError(t, os.MkdirAll(filepath.Dir(archivePath), 0o755))
+	require.NoError(t, os.WriteFile(archivePath, nil, 0o644))
+	art := &artifact.Artifact{
+		Name:    archiveName,
+		Path:    archivePath,
+		Goos:    "linux",
+		Goarch:  "amd64",
+		Goamd64: "v1",
+		Type:    artifact.UploadableArchive,
+		Extra: map[string]any{
+			artifact.ExtraID:       "foo",
+			artifact.ExtraFormat:   "tar.gz",
+			artifact.ExtraBinaries: []string{"bin/foo"},
+		},
+	}
+	ctx.Artifacts.Add(art)
+
+	cfg := config.Nix{
+		Name:         "foo",
+		IDs:          []string{"foo"},
+		Goamd64:      "v1",
+		Dependencies: []config.NixDependency{{Name: "fish"}},
+	}
+	content, err := preparePkg(ctx, cfg, client.NewMock(), fakeHasher{archiveName: "sha"})
+	require.NoError(t, err)
+	require.Contains(t, content, `
+    mkdir -p $out/bin
+    cp -vr ./bin/foo $out/bin/foo
+    wrapProgram $out/bin/foo --prefix PATH : ${lib.makeBinPath ([ fish ])}
+`)
+
+	t.Run("same name", func(t *testing.T) {
+		art.Extra[artifact.ExtraBinaries] = []string{"bin/foo", "libexec/foo"}
+		_, err := preparePkg(ctx, cfg, client.NewMock(), fakeHasher{archiveName: "sha"})
+		require.ErrorContains(t, err, `binaries "bin/foo" and "libexec/foo" would both be installed as $out/bin/foo`)
+	})
+}
+
+func TestPreparePkgBinaryInSubdirectoryPerSystem(t *testing.T) {
+	folder := t.TempDir()
+	ctx := testctx.WrapWithCfg(
+		t.Context(),
+		config.Project{
+			Dist:        folder,
+			ProjectName: "foo",
+		},
+		testctx.WithVersion("1.2.1"),
+		testctx.WithCurrentTag("v1.2.1"),
+	)
+
+	hashes := fakeHasher{}
+	for _, goos := range []string{"darwin", "linux"} {
+		archiveName := "foo_" + goos + "_arm64.tar.gz"
+		archivePath := filepath.Join(folder, "dist", archiveName)
+		require.NoError(t, os.MkdirAll(filepath.Dir(archivePath), 0o755))
+		require.NoError(t, os.WriteFile(archivePath, nil, 0o644))
+		hashes[archiveName] = "sha-" + goos
+		ctx.Artifacts.Add(&artifact.Artifact{
+			Name:   archiveName,
+			Path:   archivePath,
+			Goos:   goos,
+			Goarch: "arm64",
+			Type:   artifact.UploadableArchive,
+			Extra: map[string]any{
+				artifact.ExtraID:       "foo",
+				artifact.ExtraFormat:   "tar.gz",
+				artifact.ExtraBinaries: []string{goos + "/foo"},
+			},
+		})
+	}
+
+	content, err := preparePkg(ctx, config.Nix{
+		Name:    "foo",
+		IDs:     []string{"foo"},
+		Goamd64: "v1",
+	}, client.NewMock(), hashes)
+	require.NoError(t, err)
+	golden.RequireEqualExt(t, []byte(content), ".nix")
+}
+
+func TestPreparePkgInstallPerSystem(t *testing.T) {
+	prepare := func(tb testing.TB, nix config.Nix, binaries map[string][]string) string {
+		tb.Helper()
+		folder := tb.TempDir()
+		ctx := testctx.WrapWithCfg(
+			tb.Context(),
+			config.Project{
+				Dist:        folder,
+				ProjectName: "foo",
+			},
+			testctx.WithVersion("1.2.1"),
+			testctx.WithCurrentTag("v1.2.1"),
+		)
+		hashes := fakeHasher{}
+		for _, goos := range []string{"darwin", "linux"} {
+			archiveName := "foo_" + goos + "_arm64.tar.gz"
+			hashes[archiveName] = "sha-" + goos
+			ctx.Artifacts.Add(&artifact.Artifact{
+				Name:   archiveName,
+				Path:   filepath.Join(folder, archiveName),
+				Goos:   goos,
+				Goarch: "arm64",
+				Type:   artifact.UploadableArchive,
+				Extra: map[string]any{
+					artifact.ExtraID:       "foo",
+					artifact.ExtraFormat:   "tar.gz",
+					artifact.ExtraBinaries: binaries[goos],
+				},
+			})
+		}
+		nix.Name = "foo"
+		nix.IDs = []string{"foo"}
+		nix.Goamd64 = "v1"
+		content, err := preparePkg(ctx, nix, client.NewMock(), hashes)
+		require.NoError(tb, err)
+		return content
+	}
+
+	t.Run("custom hooks use the same archive", func(t *testing.T) {
+		content := prepare(t, config.Nix{
+			Install:      `touch "$out/{{ .ArtifactName }}"`,
+			ExtraInstall: `touch "$out/{{ .ArtifactName }}.extra"`,
+			PostInstall:  `test -f "$out/{{ .ArtifactName }}"`,
+		}, map[string][]string{
+			"darwin": {"foo"},
+			"linux":  {"foo"},
+		})
+		require.NotContains(t, content, "installMap")
+		require.Contains(t, content, `touch "$out/foo_darwin_arm64.tar.gz"`)
+		require.Contains(t, content, `touch "$out/foo_darwin_arm64.tar.gz.extra"`)
+		require.Contains(t, content, `test -f "$out/foo_darwin_arm64.tar.gz"`)
+		require.NotContains(t, content, `$out/foo_linux_arm64.tar.gz`)
+	})
+
+	t.Run("extra install with per system default commands", func(t *testing.T) {
+		content := prepare(t, config.Nix{
+			ExtraInstall: `touch "$out/{{ .ArtifactName }}"`,
+			PostInstall:  `test -f "$out/{{ .ArtifactName }}"`,
+		}, map[string][]string{
+			"darwin": {"darwin/foo"},
+			"linux":  {"linux/foo"},
+		})
+		require.Contains(t, content, "cp -vr ./darwin/foo $out/bin/foo")
+		require.Contains(t, content, "cp -vr ./linux/foo $out/bin/foo")
+		require.Equal(t, 2, strings.Count(content, `touch "$out/foo_darwin_arm64.tar.gz"`))
+		require.NotContains(t, content, `$out/foo_linux_arm64.tar.gz`)
+	})
+
+	t.Run("hooks are templated once", func(t *testing.T) {
+		now := `{{ time "15:04:05.000000000" }}`
+		times := regexp.MustCompile(`\d{2}:\d{2}:\d{2}\.\d{9}`)
+
+		content := prepare(t, config.Nix{
+			Install: "echo " + now,
+		}, map[string][]string{
+			"darwin": {"foo"},
+			"linux":  {"foo"},
+		})
+		require.NotContains(t, content, "installMap")
+		require.Len(t, times.FindAllString(content, -1), 1)
+
+		content = prepare(t, config.Nix{
+			ExtraInstall: "echo " + now,
+		}, map[string][]string{
+			"darwin": {"darwin/foo"},
+			"linux":  {"linux/foo"},
+		})
+		found := times.FindAllString(content, -1)
+		require.Len(t, found, 2)
+		require.Equal(t, found[0], found[1])
+	})
+
+	t.Run("blank custom install", func(t *testing.T) {
+		content := prepare(t, config.Nix{
+			Install: "{{ if false }}foo{{ end }}\n",
+		}, map[string][]string{
+			"darwin": {"foo"},
+			"linux":  {"foo"},
+		})
+		require.NotContains(t, content, "installMap")
+		require.NotContains(t, content, "$out/bin")
+	})
+
+	t.Run("binaries order does not matter", func(t *testing.T) {
+		sorted := prepare(t, config.Nix{}, map[string][]string{
+			"darwin": {"bin/bar", "bin/foo"},
+			"linux":  {"bin/bar", "bin/foo"},
+		})
+		reversed := prepare(t, config.Nix{}, map[string][]string{
+			"darwin": {"bin/bar", "bin/foo"},
+			"linux":  {"bin/foo", "bin/bar"},
+		})
+		require.NotContains(t, sorted, "installMap")
+		require.Equal(t, sorted, reversed)
+	})
+}
+
+func TestPreparePkgArmWithoutGoarm(t *testing.T) {
+	folder := t.TempDir()
+	ctx := testctx.WrapWithCfg(
+		t.Context(),
+		config.Project{
+			Dist:        folder,
+			ProjectName: "foo",
+		},
+		testctx.WithVersion("1.2.1"),
+		testctx.WithCurrentTag("v1.2.1"),
+	)
+
+	// non-go builders (e.g. zig) do not set Goarm.
+	archiveName := "foo_linux_arm.tar.gz"
+	archivePath := filepath.Join(folder, "dist", archiveName)
+	require.NoError(t, os.MkdirAll(filepath.Dir(archivePath), 0o755))
+	require.NoError(t, os.WriteFile(archivePath, nil, 0o644))
+	ctx.Artifacts.Add(&artifact.Artifact{
+		Name:   archiveName,
+		Path:   archivePath,
+		Goos:   "linux",
+		Goarch: "arm",
+		Type:   artifact.UploadableArchive,
+		Extra: map[string]any{
+			artifact.ExtraID:        "foo",
+			artifact.ExtraFormat:    "tar.gz",
+			artifact.ExtraBinaries:  []string{"foo"},
+			artifact.ExtraBuilder:   "zig",
+			artifact.ExtraWrappedIn: "",
+		},
+	})
+
+	content, err := preparePkg(ctx, config.Nix{
+		Name:        "foo",
+		IDs:         []string{"foo"},
+		URLTemplate: "https://example.com/{{ .ArtifactName }}",
+	}, client.NewMock(), fakeHasher{archiveName: "sha"})
+	require.NoError(t, err)
+	require.Contains(t, content, `armv6l-linux = "sha";`)
+	require.Contains(t, content, `armv6l-linux = "https://example.com/foo_linux_arm.tar.gz";`)
+	require.Contains(t, content, `"armv6l-linux"`)
+}
+
 func TestErrNoArchivesFound(t *testing.T) {
 	require.EqualError(t, errNoArchivesFound{
 		goamd64: "v1",
 		ids:     []string{"foo", "bar"},
 	}, "no archives found matching goos=[darwin linux] goarch=[amd64 arm arm64 386] goarm=[6 7] goamd64=v1 ids=[foo bar]")
-}
-
-func TestDependencies(t *testing.T) {
-	require.Equal(t, []string{"nix-hash"}, Pipe{}.Dependencies(nil))
 }
 
 func TestBinInstallFormats(t *testing.T) {
@@ -914,6 +1237,14 @@ func TestBinInstallFormats(t *testing.T) {
 	})
 }
 
+// requireErrorIs returns a check asserting that the error wraps target.
+func requireErrorIs(target error) func(testing.TB, error) {
+	return func(tb testing.TB, err error) {
+		tb.Helper()
+		require.ErrorIs(tb, err, target)
+	}
+}
+
 func darwinDep(s string) config.NixDependency {
 	return config.NixDependency{
 		Name: s,
@@ -928,26 +1259,17 @@ func linuxDep(s string) config.NixDependency {
 	}
 }
 
-type unavailableHasher struct{}
-
-func (m unavailableHasher) Hash(stdctx.Context, string) (string, error) {
-	return "", errors.New("unavailable hasher")
-}
-func (m unavailableHasher) Available() bool { return false }
-
 type fakeHasher map[string]string
 
-func (m fakeHasher) Hash(_ stdctx.Context, path string) (string, error) {
+func (m fakeHasher) Hash(path string) (string, error) {
 	return m[filepath.Base(path)], nil
 }
-func (m fakeHasher) Available() bool { return true }
 
 const zeroHash = "0000000000000000000000000000000000000000000000000000"
 
 type alwaysZeroHasher struct{}
 
-func (alwaysZeroHasher) Hash(stdctx.Context, string) (string, error) { return zeroHash, nil }
-func (alwaysZeroHasher) Available() bool                             { return true }
+func (alwaysZeroHasher) Hash(string) (string, error) { return zeroHash, nil }
 
 func TestDynamicallyLinked(t *testing.T) {
 	folder := t.TempDir()

@@ -1,14 +1,17 @@
 package brew
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"testing"
 
 	"github.com/goreleaser/goreleaser/v2/internal/artifact"
 	"github.com/goreleaser/goreleaser/v2/internal/client"
 	"github.com/goreleaser/goreleaser/v2/internal/golden"
+	"github.com/goreleaser/goreleaser/v2/internal/pipe/metadata"
 	"github.com/goreleaser/goreleaser/v2/internal/skips"
 	"github.com/goreleaser/goreleaser/v2/internal/testctx"
 	"github.com/goreleaser/goreleaser/v2/internal/testlib"
@@ -126,6 +129,18 @@ func TestFullFormulae(t *testing.T) {
 	golden.RequireEqualRb(t, []byte(formulae))
 }
 
+// TestFormulaCaveatsAreLiteral keeps a caveat that looks like Ruby
+// interpolation from being evaluated when Homebrew loads the formula: a
+// single-quoted heredoc is not interpolated.
+func TestFormulaCaveatsAreLiteral(t *testing.T) {
+	data := defaultTemplateData
+	data.Caveats = []string{"Run #$HOME, #{hello} and #@ivar"}
+	formulae, err := doBuildFormula(testctx.WrapWithCfg(t.Context(), config.Project{ProjectName: "foo"}), data)
+	require.NoError(t, err)
+	require.Contains(t, formulae, "<<~'EOS'")
+	require.Contains(t, formulae, "Run #$HOME, #{hello} and #@ivar")
+}
+
 func TestFullFormulaeLinuxOnly(t *testing.T) {
 	data := defaultTemplateData
 	data.MacOSPackages = []releasePackage{}
@@ -153,6 +168,12 @@ func TestFormulaDescriptionEscapesRubyString(t *testing.T) {
 		},
 		"interpolation": {
 			description: `Say "#{hello}"`,
+		},
+		"variables": {
+			description: `Shows #$PATH, #@user and #@@count`,
+		},
+		"trailing variable sigil": {
+			description: `Ends with #$`,
 		},
 		"complex": {
 			description: "It's \"quoted\" \\ path #{value}\nnext line",
@@ -207,6 +228,67 @@ func TestFormulaeSimple(t *testing.T) {
 	require.NoError(t, err)
 	assertDefaultTemplateData(t, formulae)
 	require.NotContains(t, formulae, "def caveats")
+}
+
+func TestFormulaDependenciesOrder(t *testing.T) {
+	ctx := testctx.WrapWithCfg(t.Context(), config.Project{})
+	formulae, err := buildFormula(ctx, config.Homebrew{
+		Name: "test",
+		Dependencies: []config.HomebrewDependency{
+			{Name: "aws-iam-authenticator"},
+			{Name: "Azure/kubelogin/kubelogin"},
+			{Name: "kubernetes-cli"},
+		},
+	}, client.NewMock(), nil)
+	require.NoError(t, err)
+	require.Contains(t, formulae, `  depends_on "aws-iam-authenticator"
+  depends_on "Azure/kubelogin/kubelogin"
+  depends_on "kubernetes-cli"
+`)
+}
+
+func TestFormulaDependenciesTypeOrder(t *testing.T) {
+	for name, tt := range map[string]struct {
+		dependencies []config.HomebrewDependency
+		expected     string
+	}{
+		"normal-before-optional": {
+			dependencies: []config.HomebrewDependency{
+				{Name: "aws-iam-authenticator", Type: "optional"},
+				{Name: "Azure/kubelogin/kubelogin"},
+			},
+			expected: `  depends_on "Azure/kubelogin/kubelogin"
+  depends_on "aws-iam-authenticator" => :optional
+`,
+		},
+		"type-precedence": {
+			dependencies: []config.HomebrewDependency{
+				{Name: "aws-iam-authenticator", Type: "optional"},
+				{Name: "git", Type: "recommended"},
+				{Name: "Azure/kubelogin/kubelogin", Version: "1.0", OS: "mac"},
+				{Name: "yq", Type: "test"},
+				{Name: "Zlib", Type: "build"},
+				{Name: "bzip2", Type: "build"},
+			},
+			expected: `  depends_on "bzip2" => :build
+  depends_on "Zlib" => :build
+  depends_on "yq" => :test
+  depends_on "Azure/kubelogin/kubelogin" => "1.0" if OS.mac?
+  depends_on "git" => :recommended
+  depends_on "aws-iam-authenticator" => :optional
+`,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx := testctx.WrapWithCfg(t.Context(), config.Project{})
+			formulae, err := buildFormula(ctx, config.Homebrew{
+				Name:         "test",
+				Dependencies: tt.dependencies,
+			}, client.NewMock(), nil)
+			require.NoError(t, err)
+			require.Contains(t, formulae, tt.expected)
+		})
+	}
 }
 
 func TestSplit(t *testing.T) {
@@ -1418,6 +1500,75 @@ func TestRunPipeNoRepoNameDoesNotStopOthers(t *testing.T) {
 
 	brew := artifact.MustExtra[config.Homebrew](*formulae[0], brewConfigExtra)
 	require.Equal(t, []string{"foo"}, brew.IDs)
+}
+
+func TestPrivateKeyTemplateInArtifactMetadata(t *testing.T) {
+	const keyTemplate = "{{ .Env.SSH_KEY }}"
+	const prepareKey = "prepare-secret"
+	folder := t.TempDir()
+	url := testlib.GitMakeBareRepository(t)
+	ctx := testctx.WrapWithCfg(t.Context(), config.Project{
+		Dist:        folder,
+		ProjectName: "foo",
+		Brews: []config.Homebrew{{
+			Name:     "foo",
+			Goamd64:  "v1",
+			Homepage: "https://goreleaser.com",
+			Repository: config.RepoRef{
+				Name:   "tap",
+				Branch: "metadata-test",
+				Git: config.GitRepoRef{
+					URL:        url,
+					PrivateKey: keyTemplate,
+				},
+			},
+		}},
+	}, testctx.WithCurrentTag("v1.0.1"), testctx.WithVersion("1.0.1"),
+		testctx.WithEnv(map[string]string{"SSH_KEY": prepareKey}))
+	archivePath := filepath.Join(folder, "foo.tar.gz")
+	require.NoError(t, os.WriteFile(archivePath, []byte("archive"), 0o600))
+	ctx.Artifacts.Add(&artifact.Artifact{
+		Name:    "foo.tar.gz",
+		Path:    archivePath,
+		Goos:    "darwin",
+		Goarch:  "amd64",
+		Goamd64: "v1",
+		Type:    artifact.UploadableArchive,
+		Extra: map[string]any{
+			artifact.ExtraFormat:   "tar.gz",
+			artifact.ExtraBinaries: []string{"foo"},
+		},
+	})
+	require.NoError(t, Pipe{}.Default(ctx))
+	require.NoError(t, runAll(ctx, client.NewMock()))
+	require.NoError(t, (metadata.ArtifactsPipe{}).Run(ctx))
+
+	data, err := os.ReadFile(filepath.Join(folder, "artifacts.json"))
+	require.NoError(t, err)
+	require.NotContains(t, string(data), prepareKey)
+	var artifacts []*artifact.Artifact
+	require.NoError(t, json.Unmarshal(data, &artifacts))
+	var formula *artifact.Artifact
+	for _, a := range artifacts {
+		if a.Type == artifact.BrewFormula {
+			formula = a
+		}
+	}
+	require.NotNil(t, formula)
+	brew := artifact.MustExtra[config.Homebrew](*formula, brewConfigExtra)
+	require.Equal(t, keyTemplate, brew.Repository.Git.PrivateKey)
+
+	key, err := os.ReadFile(testlib.MakeNewSSHKey(t, ""))
+	require.NoError(t, err)
+	publishCtx := testctx.WrapWithCfg(t.Context(), ctx.Config,
+		testctx.WithCurrentTag("v1.0.1"), testctx.WithVersion("1.0.1"),
+		testctx.WithEnv(map[string]string{"SSH_KEY": string(key)}))
+	require.NoError(t, doPublish(publishCtx, formula, client.NewMock()))
+	content, err := exec.CommandContext(t.Context(), "git", "--git-dir="+url, "show", "metadata-test:foo.rb").CombinedOutput()
+	require.NoError(t, err, string(content))
+	expected, err := os.ReadFile(formula.Path)
+	require.NoError(t, err)
+	require.Equal(t, string(expected), string(content))
 }
 
 func TestInstalls(t *testing.T) {

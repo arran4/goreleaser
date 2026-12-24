@@ -579,7 +579,7 @@ func (artifacts *Artifacts) Add(a *Artifact) {
 	a.Path = filepath.ToSlash(a.Path)
 	if a.Type.isUploadable() &&
 		slices.ContainsFunc(artifacts.items, func(b *Artifact) bool {
-			return a.Name == b.Name
+			return a.Name == b.Name && b.Type.isUploadable()
 		}) {
 		log.WithField("name", a.Name).
 			WithField("details", `this might cause errors when publishing
@@ -677,6 +677,30 @@ func ByGoamd64(s string) Filter {
 // ByGoamd64s is a predefined filter that filters by the given goamd64.
 func ByGoamd64s(s ...string) Filter {
 	return autoOr(s, ByGoamd64)
+}
+
+// ByGo386 filters by GO386, treating missing metadata as the baseline.
+func ByGo386(s string) Filter {
+	return func(a *Artifact) bool {
+		return s == a.Go386 ||
+			(a.Goarch == "386" && a.Go386 == "" && s == "sse2")
+	}
+}
+
+// ByGoppc64 filters by GOPPC64, treating missing metadata as the baseline.
+func ByGoppc64(s string) Filter {
+	return func(a *Artifact) bool {
+		return s == a.Goppc64 ||
+			((a.Goarch == "ppc64" || a.Goarch == "ppc64le") && a.Goppc64 == "" && s == "power8")
+	}
+}
+
+// ByGoriscv64 filters by GORISCV64, treating missing metadata as the baseline.
+func ByGoriscv64(s string) Filter {
+	return func(a *Artifact) bool {
+		return s == a.Goriscv64 ||
+			(a.Goarch == "riscv64" && a.Goriscv64 == "" && s == "rva20u64")
+	}
 }
 
 // ByType is a predefined filter that filters by the given type.

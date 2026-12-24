@@ -35,13 +35,13 @@ cask "test" do
   manpage "mybin.1.gz"
   manpage "mybin2.1.gz"
   bash_completion "mybin.bash"
-  fish_completion "mybin.fish"
   zsh_completion "mybin.zsh"
+  fish_completion "mybin.fish"
 
   generate_completions_from_executable "bin/myapp", "completions",
     base_name: "myapp",
     shell_parameter_format: :cobra,
     shells: [:bash, :zsh, :fish, :pwsh]
 
-  # No zap stanza required
+  zap :not_required
 end

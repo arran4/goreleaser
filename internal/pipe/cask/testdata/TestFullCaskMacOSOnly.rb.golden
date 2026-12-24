@@ -20,13 +20,14 @@ cask "test" do
   livecheck do
     skip "Auto-generated on release."
   end
+  depends_on :macos
 
   binary "mybin"
   manpage "mybin.1.gz"
   manpage "mybin2.1.gz"
   bash_completion "mybin.bash"
-  fish_completion "mybin.fish"
   zsh_completion "mybin.zsh"
+  fish_completion "mybin.fish"
 
-  # No zap stanza required
+  zap :not_required
 end

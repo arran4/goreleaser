@@ -14,8 +14,9 @@ cask "unibin" do
   livecheck do
     skip "Auto-generated on release."
   end
+  depends_on :macos
 
   binary "unibin"
 
-  # No zap stanza required
+  zap :not_required
 end

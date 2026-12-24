@@ -1,5 +1,6 @@
 ---
 title: "Users"
+description: "Notable organizations and open source projects using GoReleaser to automate software releases."
 weight: 20
 ---
 
@@ -16,6 +17,7 @@ Here's a running list of some organizations using GoReleaser[^1]:
 1. [Ardan Labs](https://www.ardanlabs.com/)
 1. [Argo CD](https://github.com/argoproj)
 1. [Authzed](https://authzed.com)
+1. [AWS](https://aws.amazon.com)
 1. [Ayedo](https://www.ayedo.de/)
 1. [Banzai Cloud](https://banzaicloud.com)
 1. [Bitnami](https://bitnami.com)
@@ -64,6 +66,7 @@ Here's a running list of some organizations using GoReleaser[^1]:
 1. [KSOC](https://github.com/ksoclabs)
 1. [Ko Build](https://ko.build)
 1. [Koordinator](https://koordinator.sh)
+2. [Kronk]([https://](https://www.kronkai.com/)
 1. [Kubernetes SIGs](https://github.com/kubernetes-sigs)
 1. [Kubernetes](https://kubernetes.io)
 1. [Kubescape](https://github.com/kubescape)
@@ -78,6 +81,7 @@ Here's a running list of some organizations using GoReleaser[^1]:
 1. [Minio](https://min.io)
 1. [Ministry of Justice (UK)](https://mojdigital.blog.gov.uk)
 1. [NATS](https://nats.io)
+1. [New Relic](https://newrelic.com)
 1. [NGINX](https://www.nginx.com)
 1. [NextDNS](https://nextdns.io)
 1. [Numary](https://numary.com)

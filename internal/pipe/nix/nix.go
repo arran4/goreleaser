@@ -5,8 +5,10 @@ import (
 	"bufio"
 	"bytes"
 	"cmp"
+	"crypto/sha256"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"os"
 	"os/exec"
@@ -16,14 +18,13 @@ import (
 	"strings"
 	"text/template"
 
-	stdctx "context"
-
 	"github.com/caarlos0/log"
 	"github.com/goreleaser/goreleaser/v2/internal/artifact"
 	"github.com/goreleaser/goreleaser/v2/internal/client"
 	"github.com/goreleaser/goreleaser/v2/internal/commitauthor"
 	"github.com/goreleaser/goreleaser/v2/internal/experimental"
 	"github.com/goreleaser/goreleaser/v2/internal/pipe"
+	"github.com/goreleaser/goreleaser/v2/internal/redact"
 	"github.com/goreleaser/goreleaser/v2/internal/skips"
 	"github.com/goreleaser/goreleaser/v2/internal/summary"
 	"github.com/goreleaser/goreleaser/v2/internal/tmpl"
@@ -62,9 +63,8 @@ type Pipe struct {
 	hasher fileHasher
 }
 
-func (Pipe) String() string                           { return "nixpkgs" }
-func (Pipe) ContinueOnError() bool                    { return true }
-func (Pipe) Dependencies(_ *context.Context) []string { return []string{nixHashBin} }
+func (Pipe) String() string        { return "nixpkgs" }
+func (Pipe) ContinueOnError() bool { return true }
 
 func (p Pipe) Skip(ctx *context.Context) bool {
 	return skips.Any(ctx, skips.Nix) || len(ctx.Config.Nix) == 0
@@ -94,9 +94,6 @@ func (Pipe) Default(ctx *context.Context) error {
 }
 
 func (p Pipe) Run(ctx *context.Context) error {
-	if !p.hasher.Available() {
-		return pipe.Skipf("%s is not available", nixHashBin)
-	}
 	cli, err := client.NewReleaseClient(ctx)
 	if err != nil {
 		return err
@@ -208,16 +205,18 @@ func (p Pipe) doRun(ctx *context.Context, nix config.Nix, cl client.ReleaseURLTe
 func format(ctx *context.Context, fmt, path string) bool {
 	switch fmt {
 	case "alejandra", "nixfmt":
-		out, err := exec.CommandContext(ctx, fmt, path).CombinedOutput()
+		cmd := exec.CommandContext(ctx, fmt, path)
+		redactEnv := slices.Concat(cmd.Environ(), ctx.Env.Strings())
+		out, err := cmd.CombinedOutput()
 		if err != nil {
-			log.WithField("output", string(out)).
+			log.WithField("output", redact.String(string(out), redactEnv)).
 				WithField("formatter", fmt).
-				WithField("path", path).
+				WithField("path", redact.String(path, redactEnv)).
 				Warn("could not format")
 			return false
 		}
 		log.WithField("formatter", fmt).
-			WithField("path", path).
+			WithField("path", redact.String(path, redactEnv)).
 			Info("formatted")
 		return true
 	default:
@@ -303,13 +302,13 @@ func preparePkg(
 		nix.URLTemplate = url
 	}
 
-	installs, err := installs(ctx, nix, archives[0])
-	if err != nil {
-		return "", err
-	}
-
-	postInstall, err := postInstall(ctx, nix, archives[0])
-	if err != nil {
+	// Apply the hooks only once, so they are the same on every system.
+	install, extraInstall, postInstall := nix.Install, nix.ExtraInstall, nix.PostInstall
+	if err := tmpl.New(ctx).WithArtifact(archives[0]).ApplyAll(
+		&install,
+		&extraInstall,
+		&postInstall,
+	); err != nil {
 		return "", err
 	}
 
@@ -337,11 +336,11 @@ func preparePkg(
 	data := templateData{
 		Name:              nix.Name,
 		Version:           ctx.Version,
-		Install:           installs,
-		PostInstall:       postInstall,
+		Installs:          map[string][]string{},
+		PostInstall:       split(postInstall),
 		Archives:          map[string]Archive{},
 		SourceRoots:       map[string]string{},
-		Description:       nixString(nix.Description),
+		Description:       nix.Description,
 		Homepage:          nix.Homepage,
 		License:           nix.License,
 		MainProgram:       nix.MainProgram,
@@ -352,7 +351,7 @@ func preparePkg(
 
 	platforms := map[string]bool{}
 	for _, art := range archives {
-		sha, err := hasher.Hash(ctx, art.Path)
+		sha, err := hasher.Hash(art.Path)
 		if err != nil {
 			return "", err
 		}
@@ -365,18 +364,33 @@ func preparePkg(
 			Sha: sha,
 		}
 
+		archInstall := split(install)
+		if install == "" {
+			archInstall, err = defaultInstall(nix, art)
+			if err != nil {
+				return "", err
+			}
+		}
+		archInstall = append(archInstall, split(extraInstall)...)
+
+		goarm := art.Goarm
+		if art.Goarch == "arm" && goarm == "" {
+			// non-go builders (e.g. zig) do not set Goarm.
+			goarm = experimental.DefaultGOARM()
+		}
 		for _, goarch := range expandGoarch(art.Goarch) {
-			key := art.Goos + goarch + art.Goarm
+			key := art.Goos + goarch + goarm
 			if _, ok := data.Archives[key]; ok {
 				return "", ErrMultipleArchivesSamePlatform
 			}
 			folder := cmp.Or(artifact.ExtraOr(*art, artifact.ExtraWrappedIn, ""), ".")
 			data.SourceRoots[key] = folder
 			data.Archives[key] = archive
-			plat := goosToPlatform[art.Goos+goarch+art.Goarm]
+			plat := goosToPlatform[key]
 			if plat == "" {
-				return "", errors.New("invalid platform: " + art.Goos + goarch + art.Goarm)
+				return "", errors.New("invalid platform: " + key)
 			}
+			data.Installs[plat] = archInstall
 			platforms[plat] = true
 		}
 	}
@@ -385,6 +399,15 @@ func preparePkg(
 		data.SourceRoot = roots[0]
 	}
 	data.Platforms = slices.Sorted(maps.Keys(platforms))
+
+	// Only write the install commands per system if they are not all the same.
+	first := data.Installs[data.Platforms[0]]
+	if !slices.ContainsFunc(data.Platforms, func(plat string) bool {
+		return !slices.Equal(data.Installs[plat], first)
+	}) {
+		data.Install = first
+		data.Installs = nil
+	}
 
 	return doBuildPkg(ctx, data)
 }
@@ -399,7 +422,6 @@ func expandGoarch(goarch string) []string {
 var goosToPlatform = map[string]string{
 	"linuxamd64":  "x86_64-linux",
 	"linuxarm64":  "aarch64-linux",
-	"linuxarm":    "armv" + experimental.DefaultGOARM() + "l-linux",
 	"linuxarm6":   "armv6l-linux",
 	"linuxarm7":   "armv7l-linux",
 	"linux386":    "i686-linux",
@@ -503,6 +525,9 @@ func doPublish(ctx *context.Context, hasher fileHasher, cl client.Client, pkg *a
 func doBuildPkg(ctx *context.Context, data templateData) (string, error) {
 	t, err := template.
 		New(data.Name).
+		Funcs(template.FuncMap{
+			"nixString": nixString,
+		}).
 		Parse(string(pkgTmpl))
 	if err != nil {
 		return "", err
@@ -535,46 +560,35 @@ func doBuildPkg(ctx *context.Context, data templateData) (string, error) {
 	return out.String(), nil
 }
 
-func postInstall(ctx *context.Context, nix config.Nix, art *artifact.Artifact) ([]string, error) {
-	applied, err := tmpl.New(ctx).WithArtifact(art).Apply(nix.PostInstall)
-	if err != nil {
-		return nil, err
-	}
-	return split(applied), nil
-}
-
-func installs(ctx *context.Context, nix config.Nix, art *artifact.Artifact) ([]string, error) {
-	tpl := tmpl.New(ctx).WithArtifact(art)
-
-	extraInstall, err := tpl.Apply(nix.ExtraInstall)
-	if err != nil {
-		return nil, err
-	}
-
-	install, err := tpl.Apply(nix.Install)
-	if err != nil {
-		return nil, err
-	}
-	if install != "" {
-		return append(split(install), split(extraInstall)...), nil
-	}
-
+// defaultInstall returns the commands that install the binaries of the given
+// archive, used when there is no custom install.
+func defaultInstall(nix config.Nix, art *artifact.Artifact) ([]string, error) {
 	result := []string{"mkdir -p $out/bin"}
 	binInstallFormat := binInstallFormats(nix)
-	for _, bin := range artifact.MustExtra[[]string](*art, artifact.ExtraBinaries) {
+	sources := map[string]string{}
+	// the binaries are in the order their builds finished.
+	bins := slices.Sorted(slices.Values(artifact.MustExtra[[]string](*art, artifact.ExtraBinaries)))
+	for _, bin := range bins {
+		// the binary might be inside a folder in the archive, e.g. `bin/foo`.
+		name := path.Base(filepath.ToSlash(bin))
+		if other, ok := sources[name]; ok {
+			return nil, fmt.Errorf("%s: binaries %q and %q would both be installed as $out/bin/%s, set install to install them", art.Name, other, bin, name)
+		}
+		sources[name] = bin
 		for _, format := range binInstallFormat {
-			result = append(result, fmt.Sprintf(format, bin))
+			result = append(result, fmt.Sprintf(format, bin, name))
 		}
 	}
 
-	log.WithField("install", strings.Join(result, " ")).
+	log.WithField("archive", art.Name).
+		WithField("install", strings.Join(result, " ")).
 		Info("guessing install")
 
-	return append(result, split(extraInstall)...), nil
+	return result, nil
 }
 
 func binInstallFormats(nix config.Nix) []string {
-	formats := []string{"cp -vr ./%[1]s $out/bin/%[1]s"}
+	formats := []string{"cp -vr ./%[1]s $out/bin/%[2]s"}
 	if len(nix.Dependencies) == 0 {
 		return formats
 	}
@@ -606,7 +620,7 @@ func binInstallFormats(nix config.Nix) []string {
 	depString := strings.Join(depStrings, " ++ ")
 	return append(
 		formats,
-		"wrapProgram $out/bin/%[1]s --prefix PATH : ${lib.makeBinPath ("+depString+")}",
+		"wrapProgram $out/bin/%[2]s --prefix PATH : ${lib.makeBinPath ("+depString+")}",
 	)
 }
 
@@ -623,11 +637,14 @@ func split(s string) []string {
 }
 
 func nixString(s string) string {
-	return strings.NewReplacer(
+	return `"` + strings.NewReplacer(
 		"\\", "\\\\",
 		"\"", "\\\"",
 		"${", "\\${",
-	).Replace(s)
+		"\n", "\\n",
+		"\r", "\\r",
+		"\t", "\\t",
+	).Replace(s) + `"`
 }
 
 func depNames(deps []config.NixDependency) []string {
@@ -639,34 +656,45 @@ func depNames(deps []config.NixDependency) []string {
 }
 
 type fileHasher interface {
-	Hash(ctx stdctx.Context, name string) (string, error)
-	Available() bool
+	Hash(name string) (string, error)
 }
 
-const nixHashBin = "nix-hash"
+// nixBase32Alphabet is nix's own base32 alphabet: it drops e, o, u and t.
+const nixBase32Alphabet = "0123456789abcdfghijklmnpqrsvwxyz"
 
-var realHasher fileHasher = nixHasher{bin: nixHashBin}
-
-type nixHasher struct{ bin string }
-
-func (p nixHasher) Available() bool {
-	_, err := exec.LookPath(p.bin)
-	return err == nil
-}
-
-func (p nixHasher) Hash(ctx stdctx.Context, name string) (string, error) {
-	// $ nix-hash --type sha256 --flat --base32 <(echo test)
-	out, err := exec.CommandContext(
-		ctx,
-		p.bin,
-		"--type", "sha256",
-		"--flat",
-		"--base32",
-		name,
-	).Output()
-	outStr := strings.TrimSpace(string(out))
-	if err != nil {
-		return "", fmt.Errorf("could not hash file: %s: %w: %s", name, err, outStr)
+// nixBase32 renders a hash the way nix does, reading the bit groups from the
+// end backwards. See printHash32 in nix's libutil/hash.cc.
+func nixBase32(h []byte) string {
+	n := (len(h)*8-1)/5 + 1
+	out := make([]byte, n)
+	for k := range n {
+		b := (n - 1 - k) * 5
+		i, j := b/8, b%8
+		c := h[i] >> j
+		if i+1 < len(h) {
+			c |= h[i+1] << (8 - j)
+		}
+		out[k] = nixBase32Alphabet[c&0x1f]
 	}
-	return outStr, nil
+	return string(out)
+}
+
+var realHasher fileHasher = goHasher{}
+
+// goHasher reproduces `nix-hash --type sha256 --flat --base32`, which is
+// simply the sha256 of the file rendered in nix's base32, so that users do not
+// need nix installed to publish a nix package.
+type goHasher struct{}
+
+func (goHasher) Hash(name string) (string, error) {
+	f, err := os.Open(name)
+	if err != nil {
+		return "", fmt.Errorf("could not hash file: %s: %w", name, err)
+	}
+	defer f.Close()
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return "", fmt.Errorf("could not hash file: %s: %w", name, err)
+	}
+	return nixBase32(h.Sum(nil)), nil
 }

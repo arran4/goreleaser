@@ -1,6 +1,7 @@
 package sbom
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"maps"
@@ -10,8 +11,10 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/caarlos0/log"
 	"github.com/goreleaser/goreleaser/v2/internal/artifact"
 	"github.com/goreleaser/goreleaser/v2/internal/gerrors"
+	"github.com/goreleaser/goreleaser/v2/internal/gio"
 	"github.com/goreleaser/goreleaser/v2/internal/skips"
 	"github.com/goreleaser/goreleaser/v2/internal/testctx"
 	"github.com/goreleaser/goreleaser/v2/internal/testlib"
@@ -22,6 +25,47 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+func TestSBOMRedactsCredentials(t *testing.T) {
+	testlib.SkipIfWindows(t, "uses /bin/sh")
+	const token = "synthetic-sbom-api-token"
+	const configToken = "synthetic-sbom-config-token"
+	ctx := testctx.WrapWithCfg(t.Context(), config.Project{
+		Dist: t.TempDir(),
+	}, testctx.WithEnv(map[string]string{"SBOM_API_TOKEN": token}))
+	script := filepath.Join(t.TempDir(), "sbom.sh")
+	require.NoError(t, os.WriteFile(script, []byte(
+		`printf '%s\n' "$1" "$2" > "$3"; printf '%s\n' "$1" "$2"; printf '%s\n' "$1" "$2" >&2; test -z "$SBOM_API_TOKEN"`,
+	), 0o644))
+	cfg := config.SBOM{
+		Cmd: "/bin/sh",
+		Args: []string{
+			script,
+			"Authorization: Bearer {{ .Env.SBOM_API_TOKEN }}",
+			"$SBOM_CONFIG_TOKEN",
+			"$document",
+		},
+		Env:       []string{"SBOM_CONFIG_TOKEN=" + configToken},
+		Documents: []string{"test.sbom.json"},
+	}
+	var logs bytes.Buffer
+	previous := log.Log
+	log.Log = log.New(gio.Safe(&logs))
+	log.SetLevel(log.DebugLevel)
+	t.Cleanup(func() { log.Log = previous })
+
+	artifacts, err := catalogArtifact(ctx, cfg, nil)
+	require.NoError(t, err)
+	require.Len(t, artifacts, 1)
+	content, err := os.ReadFile(artifacts[0].Path)
+	require.NoError(t, err)
+	require.Equal(t, "Authorization: Bearer "+token+"\n"+configToken+"\n", string(content))
+	require.Contains(t, logs.String(), "running")
+	require.Contains(t, logs.String(), "Authorization: Bearer $SBOM_API_TOKEN")
+	require.Contains(t, logs.String(), "$SBOM_CONFIG_TOKEN")
+	require.NotContains(t, logs.String(), token)
+	require.NotContains(t, logs.String(), configToken)
+}
 
 func TestDescription(t *testing.T) {
 	require.NotEmpty(t, Pipe{}.String())
@@ -117,7 +161,7 @@ func TestSBOMCatalogDefault(t *testing.T) {
 			},
 			artifact: "binary",
 			cmd:      defaultCmd,
-			sboms:    []string{`{{ .Binary }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}{{ with .Arm }}v{{ . }}{{ end }}{{ with .Mips }}_{{ . }}{{ end }}{{ if not (eq .Amd64 "v1") }}{{ .Amd64 }}{{ end }}.sbom.json`},
+			sboms:    []string{`{{ .Binary }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}{{ targetVariant . }}.sbom.json`},
 			args:     defaultArgs,
 		},
 		{
@@ -653,6 +697,42 @@ func TestSBOMCatalogBinaryVariants(t *testing.T) {
 	}
 }
 
+func TestSBOMRedactsStartupError(t *testing.T) {
+	const secret = "sbom-secret-token-123456"
+	dir := t.TempDir()
+	artPath := filepath.Join(dir, "artifact.bin")
+	require.NoError(t, os.WriteFile(artPath, []byte("bin"), 0o644))
+
+	ctx := testctx.WrapWithCfg(t.Context(), config.Project{
+		Dist: dir,
+		Env:  []string{"SBOM_API_TOKEN=" + secret},
+		SBOMs: []config.SBOM{{
+			Artifacts: "binary",
+			Cmd:       "missing-sbom-" + secret,
+			Args:      []string{"--token=" + secret},
+			Documents: []string{"doc-" + secret + ".json"},
+		}},
+	})
+	ctx.Artifacts.Add(&artifact.Artifact{
+		Name: "artifact.bin",
+		Path: artPath,
+		Type: artifact.Binary,
+	})
+
+	var logs bytes.Buffer
+	previous := log.Log
+	log.Log = log.New(&logs)
+	log.SetLevel(log.DebugLevel)
+	t.Cleanup(func() { log.Log = previous })
+
+	err := Pipe{}.Run(ctx)
+	require.Error(t, err)
+	require.NotContains(t, err.Error(), secret)
+	require.Contains(t, err.Error(), "$SBOM_API_TOKEN")
+	require.NotContains(t, logs.String(), secret)
+	require.Contains(t, logs.String(), "$SBOM_API_TOKEN")
+}
+
 func testSBOMCataloging(
 	tb testing.TB,
 	ctx *context.Context,
@@ -689,7 +769,7 @@ func testSBOMCataloging(
 
 	tgz, err := os.OpenFile(filepath.Join(tmpdir, "artifact5.tar.gz"), os.O_CREATE|os.O_TRUNC|os.O_RDWR, 0o644)
 	require.NoError(tb, err)
-	a, err := archive.New(tgz, "tar.gz")
+	a, err := archive.New(tgz, "tar.gz", config.Archive{})
 	require.NoError(tb, err)
 	require.NoError(tb, a.Add(config.File{
 		Source:      filepath.Join(tmpdir, "linux_amd64", "artifact4"),
@@ -1045,4 +1125,45 @@ func TestDependencies(t *testing.T) {
 	})
 
 	require.Equal(t, []string{"syft", "foobar"}, Pipe{}.Dependencies(ctx))
+}
+
+// The default document name must tell apart binaries that differ only by
+// target variant: syft would overwrite the first document with the second,
+// and two SBOM artifacts with the same name would be uploaded twice.
+// The variants themselves are covered by tmpl.TestTargetVariant.
+func TestDefaultBinaryDocumentIsUniquePerVariant(t *testing.T) {
+	ctx := testctx.WrapWithCfg(t.Context(), config.Project{
+		ProjectName: "foo",
+		SBOMs:       []config.SBOM{{Artifacts: "binary"}},
+	}, testctx.WithVersion("1.0.0"))
+	require.NoError(t, Pipe{}.Default(ctx))
+	document := ctx.Config.SBOMs[0].Documents[0]
+
+	for name, variants := range map[string][]artifact.Artifact{
+		"goarm64": {
+			{Goos: "linux", Goarch: "arm64", Goarm64: "v8.0"},
+			{Goos: "linux", Goarch: "arm64", Goarm64: "v9.0"},
+			{Goos: "linux", Goarch: "arm64", Goarm64: "v9.0,lse"},
+		},
+		"abi": {
+			{Goos: "linux", Goarch: "amd64", Extra: map[string]any{tmpl.KeyAbi: "gnu"}},
+			{Goos: "linux", Goarch: "amd64", Extra: map[string]any{tmpl.KeyAbi: "musl"}},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var got []string
+			for _, art := range variants {
+				art.Name = "mybin"
+				if art.Extra == nil {
+					art.Extra = map[string]any{}
+				}
+				art.Extra[artifact.ExtraBinary] = "mybin"
+				rendered, err := tmpl.New(ctx).WithArtifact(&art).Apply(document)
+				require.NoError(t, err)
+				require.NotContains(t, rendered, ",", "document name is not safe to use as a release asset name")
+				got = append(got, rendered)
+			}
+			require.Len(t, slices.Compact(slices.Sorted(slices.Values(got))), len(got), "variants share a document name: %v", got)
+		})
+	}
 }

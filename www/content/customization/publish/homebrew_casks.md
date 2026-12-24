@@ -1,5 +1,6 @@
 ---
 title: "Homebrew Casks"
+description: "Generate and publish Homebrew Casks into a Git tap repository automatically with GoReleaser."
 linkTitle: Homebrew
 weight: 90
 ---
@@ -190,6 +191,7 @@ homebrew_casks:
       ...
 
     # Dependencies for the cask.
+    # Each group is sorted by name without regard to case, preserving the original names.
     dependencies:
       - cask: some-cask
       - formula: some-formula
@@ -200,18 +202,32 @@ homebrew_casks:
 
     # Hooks for the cask lifecycle.
     #
+    # The body of each `_steps` option uses Homebrew's declarative install
+    # steps DSL. It is not arbitrary Ruby.
+    # See https://docs.brew.sh/Cask-Cookbook for the allowed steps.
+    #
+    # Use `{{ .StagedPath }}` and `{{ .AppDir }}` for Homebrew's own
+    # `staged_path` and `appdir` tokens.
+    #
+    # The `install` and `uninstall` options are deprecated. If you set both
+    # `install` and `install_steps`, `install_steps` wins, and `install` is
+    # not written to the Cask. It is still checked as a template, so it must
+    # remain valid. The same applies to `uninstall` and `uninstall_steps`.
+    #
+    # All four `_steps` options are {{< g_inline_version "v2.19" >}}.
+    #
     # Templates: allowed. {{< g_inline_version "v2.13" >}}
     hooks:
       pre:
-        install: |
-          system_command "/usr/bin/defaults", args: ["write", "com.example.app", "key", "value"]
-        uninstall: |
-          system_command "/usr/bin/defaults", args: ["delete", "com.example.app"]
+        install_steps: |
+          run "/usr/bin/defaults", args: ["write", "com.example.app", "key", "value"]
+        uninstall_steps: |
+          run "/usr/bin/defaults", args: ["delete", "com.example.app"]
       post:
-        install: |
-          system_command "/usr/bin/open", args: ["#{appdir}/MyApp.app"]
-        uninstall: |
-          system_command "/usr/bin/rm", args: ["-rf", "~/.myapp"]
+        install_steps: |
+          run "/usr/bin/open", args: ["{{ .AppDir }}/MyApp.app"]
+        uninstall_steps: |
+          remove "~/.myapp", recursive: true
 
     # Relative path to a Service that should be moved into the
     # ~/Library/Services folder on installation.
@@ -219,6 +235,9 @@ homebrew_casks:
 
     # Additional procedures for a more complete uninstall, including user files
     # and shared resources.
+    #
+    # If no zap directive is set, `zap :not_required` is rendered instead, which
+    # requires Homebrew 7.0.11 or later.
     zap:
       launchctl:
         - "my.fancy.package.service"
@@ -270,9 +289,9 @@ homebrew_casks:
     hooks:
       post:
         # replace foo with the actual binary name
-        install: |
-          if OS.mac?
-            system_command "/usr/bin/xattr", args: ["-dr", "com.apple.quarantine", "#{staged_path}/foo"]
+        install_steps: |
+          on_macos do
+            run "/usr/bin/xattr", args: ["-dr", "com.apple.quarantine", "{{ .StagedPath }}/foo"]
           end
 ```
 

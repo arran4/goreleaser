@@ -88,6 +88,18 @@ let
     {{- end }}
   };
   {{- end }}
+
+  {{- if .Installs }}
+  installMap = {
+    {{- range $plat, $install := .Installs }}
+    {{ $plat }} = ''
+      {{- range $index, $element := $install }}
+      {{ . -}}
+      {{- end }}
+    '';
+    {{- end }}
+  };
+  {{- end }}
 in
 stdenvNoCC.mkDerivation {
   pname = "{{ .Name }}";
@@ -112,6 +124,9 @@ stdenvNoCC.mkDerivation {
     {{- range $index, $element := .Install }}
     {{ . -}}
     {{- end }}
+    {{- if .Installs }}
+    ${installMap.${system}}
+    {{- end }}
     runHook postInstall
   '';
 
@@ -125,7 +140,7 @@ stdenvNoCC.mkDerivation {
 
   meta = {
     {{- with .Description }}
-    description = "{{ . }}";
+    description = {{ . | nixString | printf "{{ %q }}" }};
     {{- end }}
     {{- with .Homepage }}
     homepage = "{{ . }}";

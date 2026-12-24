@@ -7,7 +7,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -351,6 +353,40 @@ func TestGiteaGetExistingReleaseByTag(t *testing.T) {
 	require.EqualValues(t, 123, release.ID)
 }
 
+// Gitea routes on the escaped path and unescapes the path parameter, so the
+// `%2F` the SDK writes for a tag containing a slash still matches the
+// single-segment by-tag route. No release listing is needed.
+func TestGiteaGetExistingReleaseBySlashTag(t *testing.T) {
+	listed := false
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer r.Body.Close()
+		switch r.URL.EscapedPath() {
+		case "/api/v1/version":
+			fmt.Fprint(w, `{"version":"1.22.0"}`)
+		case "/api/v1/repos/owner/repo/releases/tags/release%2F1.2.3":
+			fmt.Fprint(w, `{"id":123,"tag_name":"release/1.2.3"}`)
+		case "/api/v1/repos/owner/repo/releases":
+			listed = true
+			http.Error(w, "unexpected release list", http.StatusInternalServerError)
+		default:
+			http.Error(w, "unexpected "+r.URL.EscapedPath(), http.StatusInternalServerError)
+		}
+	}))
+	t.Cleanup(srv.Close)
+
+	ctx := testctx.WrapWithCfg(t.Context(), config.Project{
+		GiteaURLs: config.GiteaURLs{API: srv.URL},
+	})
+	client, err := newGitea(ctx, "giteatoken")
+	require.NoError(t, err)
+
+	release, err := client.getExistingRelease(ctx, "owner", "repo", "release/1.2.3")
+	require.NoError(t, err)
+	require.False(t, listed)
+	require.NotNil(t, release)
+	require.EqualValues(t, 123, release.ID)
+}
+
 type GiteacreateReleaseSuite struct {
 	GiteaReleasesTestSuite
 }
@@ -575,6 +611,117 @@ func (s *GiteaUploadSuite) TestSuccess() {
 
 func TestGiteaUploadSuite(t *testing.T) {
 	suite.Run(t, new(GiteaUploadSuite))
+}
+
+// GiteaReplaceAssetsSuite uploads into an existing release that already has
+// assets: Gitea accepts several assets with the same name, so the client must
+// find them itself.
+type GiteaReplaceAssetsSuite struct {
+	GiteaReleasesTestSuite
+	mu       sync.Mutex
+	requests []string
+	deleted  int
+}
+
+func (s *GiteaReplaceAssetsSuite) SetupTest() {
+	s.GiteaReleasesTestSuite.SetupTest()
+	s.requests = nil
+	s.deleted = http.StatusNoContent
+	s.handleJSON(http.MethodGet, s.releasesPath, []gitea.Release{{
+		ID:      s.releaseID,
+		TagName: s.tag,
+		Attachments: []*gitea.Attachment{
+			{ID: 1, Name: "app.tar.gz"},
+			{ID: 2, Name: "app.tar.gz"},
+			{ID: 3, Name: "checksums.txt"},
+		},
+	}})
+	s.handleJSON(http.MethodPatch, s.releasePath, &gitea.Release{ID: s.releaseID, TagName: s.tag})
+	s.handle(http.MethodPost, s.releasePath+"/assets", func(w http.ResponseWriter, r *http.Request) {
+		_, header, err := r.FormFile("attachment")
+		if !s.NoError(err) {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		s.record("upload " + header.Filename)
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusCreated)
+		_, _ = fmt.Fprintf(w, `{"id":4,"name":%q}`, header.Filename)
+	})
+	for _, id := range []int{1, 2, 3} {
+		s.handle(http.MethodDelete, fmt.Sprintf("%s/assets/%d", s.releasePath, id), func(w http.ResponseWriter, _ *http.Request) {
+			s.record(fmt.Sprintf("delete %d", id))
+			w.WriteHeader(s.deleted)
+		})
+	}
+
+	releaseID, err := s.client.CreateRelease(s.ctx, s.description)
+	s.Require().NoError(err)
+	s.Require().Equal(fmt.Sprint(s.releaseID), releaseID)
+}
+
+func (s *GiteaReplaceAssetsSuite) record(request string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.requests = append(s.requests, request)
+}
+
+func (s *GiteaReplaceAssetsSuite) upload(name string) error {
+	s.T().Helper()
+	path := filepath.Join(s.T().TempDir(), name)
+	s.Require().NoError(os.WriteFile(path, []byte("new "+name), 0o644))
+	return s.client.Upload(s.ctx, fmt.Sprint(s.releaseID), &artifact.Artifact{Name: name, Path: path})
+}
+
+func (s *GiteaReplaceAssetsSuite) TestRefusesDuplicateByDefault() {
+	err := s.upload("app.tar.gz")
+	s.Require().EqualError(err, `release already has an asset named "app.tar.gz", delete it or set release.replace_existing_artifacts`)
+	s.Require().Empty(s.requests)
+}
+
+func (s *GiteaReplaceAssetsSuite) TestUploadsNewName() {
+	s.Require().NoError(s.upload("app.zip"))
+	s.Require().Equal([]string{"upload app.zip"}, s.requests)
+}
+
+func (s *GiteaReplaceAssetsSuite) TestReplacesAfterUploading() {
+	s.ctx.Config.Release.ReplaceExistingArtifacts = true
+	s.Require().NoError(s.upload("app.tar.gz"))
+	s.Require().Equal([]string{"upload app.tar.gz", "delete 1", "delete 2"}, s.requests)
+}
+
+func (s *GiteaReplaceAssetsSuite) TestReplaceIgnoresAlreadyDeletedAsset() {
+	s.ctx.Config.Release.ReplaceExistingArtifacts = true
+	s.deleted = http.StatusNotFound
+	s.Require().NoError(s.upload("checksums.txt"))
+	s.Require().Equal([]string{"upload checksums.txt", "delete 3"}, s.requests)
+}
+
+func (s *GiteaReplaceAssetsSuite) TestReplaceDeleteError() {
+	s.ctx.Config.Release.ReplaceExistingArtifacts = true
+	s.deleted = http.StatusForbidden
+	err := s.upload("checksums.txt")
+	s.Require().ErrorContains(err, `uploaded "checksums.txt", but could not delete the asset it replaces`)
+	s.Require().Equal([]string{"upload checksums.txt", "delete 3"}, s.requests)
+}
+
+func (s *GiteaReplaceAssetsSuite) TestRefusesSameNameTwiceInOneRun() {
+	s.ctx.Config.Release.ReplaceExistingArtifacts = true
+	s.Require().NoError(s.upload("app.zip"))
+	err := s.upload("app.zip")
+	s.Require().EqualError(err, `another artifact is also named "app.zip", only one of them can be uploaded`)
+	s.Require().Equal([]string{"upload app.zip"}, s.requests)
+}
+
+func (s *GiteaReplaceAssetsSuite) TestKeepsPreviousAssetWhenUploadFails() {
+	s.ctx.Config.Release.ReplaceExistingArtifacts = true
+	s.handleString(http.MethodPost, s.releasePath+"/assets", http.StatusBadRequest, "")
+	s.Require().Error(s.upload("app.tar.gz"))
+	s.Require().Empty(s.requests)
+}
+
+func TestGiteaReplaceAssetsSuite(t *testing.T) {
+	suite.Run(t, new(GiteaReplaceAssetsSuite))
 }
 
 func TestGiteaReleaseURLTemplate(t *testing.T) {
@@ -934,8 +1081,7 @@ func TestGiteaVersionRequestUsesReleaseContext(t *testing.T) {
 		require.Error(t, err)
 	case <-time.After(time.Second):
 		close(releaseResponse)
-		<-done
-		t.Fatal("Gitea version request did not return after cancellation")
+		t.Fatalf("Gitea version request did not return after cancellation: %v", <-done)
 	}
 	close(releaseResponse)
 }
@@ -987,8 +1133,7 @@ func TestGiteaChangelogRequestUsesReleaseContext(t *testing.T) {
 		require.Error(t, err)
 	case <-time.After(time.Second):
 		close(releaseResponse)
-		<-done
-		t.Fatal("Gitea compare request did not return after cancellation")
+		t.Fatalf("Gitea compare request did not return after cancellation: %v", <-done)
 	}
 	close(releaseResponse)
 }
